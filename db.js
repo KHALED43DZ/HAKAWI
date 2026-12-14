@@ -1,14 +1,14 @@
 /* db.js — IndexedDB (projects, videos) + إعدادات localStorage بإصدار */
 (function (global) {
   'use strict';
-  const NAME = 'hakawi', VER = 1;
+  const NAME = 'hakawi', VER = 2;
   let dbp = null;
   function open() {
     if (dbp) return dbp;
     dbp = new Promise((res, rej) => {
       if (!global.indexedDB) return rej(new Error('IndexedDB غير متاح'));
       const rq = indexedDB.open(NAME, VER);
-      rq.onupgradeneeded = () => { const d = rq.result; if (!d.objectStoreNames.contains('projects')) d.createObjectStore('projects', { keyPath: 'id' }); if (!d.objectStoreNames.contains('videos')) d.createObjectStore('videos', { keyPath: 'id' }); };
+      rq.onupgradeneeded = () => { const d = rq.result; if (!d.objectStoreNames.contains('projects')) d.createObjectStore('projects', { keyPath: 'id' }); if (!d.objectStoreNames.contains('videos')) d.createObjectStore('videos', { keyPath: 'id' }); if (!d.objectStoreNames.contains('assets')) d.createObjectStore('assets', { keyPath: 'id' }); };
       rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
     });
     return dbp;
@@ -19,6 +19,7 @@
     get: (store, id) => tx(store, 'readonly', (s) => s.get(id)),
     del: (store, id) => tx(store, 'readwrite', (s) => s.delete(id)),
     all: (store) => tx(store, 'readonly', (s) => s.getAll()),
+    clear: (store) => tx(store, 'readwrite', (s) => s.clear()),
     id: () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
   };
 
@@ -30,7 +31,8 @@
     badge: 'هل تعلم؟', font: 'Cairo', subStyle: 'plain', subScale: 1, subY: 0.826, indic: true,
     music: true, sfx: true, workers: 2, barColor: '#f6c21c', review: true, search: false,
     modelsText: [], modelsTts: [], modelsAt: 0,
-    tashkeel: true, tashkeelModel: 'gemini-3.8-flash-lite'
+    tashkeel: true, tashkeelModel: 'gemini-3.8-flash-lite',
+    stickers: true, stickerAttr: false, photos: false, photoAttr: false
   };
   const Settings = {
     load() { try { const s = JSON.parse(localStorage.getItem(KEY) || '{}'); return Object.assign({}, DEFAULTS, s, { voices: Object.assign({}, DEFAULTS.voices, s.voices || {}) }); } catch (_) { return Object.assign({}, DEFAULTS); } },

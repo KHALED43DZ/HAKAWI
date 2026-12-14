@@ -113,6 +113,8 @@
       'عدد اللقطات: ' + n + ' تقريباً (المدة الكلية نحو ' + (p.duration || 30) + ' ثانية).',
       'اللقطة الأولى خطّاف قوي (سؤال أو مفارقة)، والأخيرة خلاصة قصيرة.'
     ];
+    if (p.stickers) lines.push('أضف لكل لقطة تقريباً حقل sticker: كلمة أو كلمتان بالإنجليزية فقط تصفان أنسب رمز أو إيموجي مسطح للقطة (اسم ملموس مفرد مثل thermometer أو sleeping face أو alarm clock)، وسيُستعمل للبحث في مكتبة أيقونات.');
+    if (p.photos) lines.push('وأضف حقل photo (في لقطتين أو ثلاث لقطات كحد أقصى من الفيديو فقط، حيث تفيد صورة واقعية كخلفية): عبارة بحث إنجليزية من 2 إلى 4 كلمات عن صورة فوتوغرافية عامة مناسبة (مثل night sky stars أو forest morning light)، ولا تذكر أشخاصاً بأسمائهم ولا علامات تجارية.');
     if (p.theme && p.theme !== 'auto') lines.push('theme المطلوب: ' + p.theme);
     if (p.research) lines.push('معلومات مرجعية من البحث (استند إليها ولا تتجاوزها):\n' + p.research);
     if (p.recent && p.recent.length) lines.push('لا تكرر هذه العناوين السابقة: ' + p.recent.slice(0, 10).join(' | '));
@@ -123,6 +125,7 @@
   /* ---------- تطبيع JSON (تحقق صارم) ---------- */
   const S = () => global.Stage;
   function str(v, max) { return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max); }
+  const kw = (v) => { const t = String(v == null ? '' : v).toLowerCase().replace(/[^a-z0-9 \-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40); return t.length >= 2 ? t : undefined; };
   function normalize(raw, defaults) {
     defaults = defaults || {};
     let obj = raw;
@@ -155,10 +158,12 @@
         speaker: inList(s.speaker, ST.SPEAKERS, 'narrator'), text, headline,
         icon: ST.ICONS.includes(s.icon) ? s.icon : undefined, emoji,
         mood: inList(s.mood, ST.MOODS, 'neutral'), fx: inList(s.fx, ST.FX, 'none'), char,
-        bg: ST.THEMES.includes(s.bg) ? s.bg : undefined
+        bg: ST.THEMES.includes(s.bg) ? s.bg : undefined,
+        sticker: kw(s.sticker), photo: kw(s.photo)
       };
     }).filter(Boolean);
     if (shots.length < 3) throw new Error('السيناريو قصير جداً (أقل من 3 لقطات).');
+    let maxPhotos = Math.max(1, Math.ceil(shots.length * 0.4)); shots.forEach((sh) => { if (sh.photo) { if (maxPhotos-- <= 0) sh.photo = undefined; } });
     return { title: str(obj.title, 80) || 'فيديو جديد', theme, shots };
   }
 
@@ -319,9 +324,9 @@
   const DEMO = {
     title: 'لماذا ننام؟ (تجريبي)', theme: 'night',
     shots: [
-      { speaker: 'narrator', text: 'هل فكرت ليه جسمك بيسخن وانت نايم؟', headline: [{ t: 'ليه جسمك بيسخن؟', c: 'white' }], icon: 'thermometer', emoji: '🤔', mood: 'thinking', fx: 'heat', char: 'right' },
-      { speaker: 'narrator', text: 'عشان المخ بيشتغل أسرع وبيطلّع حرارة أكتر', headline: [{ t: 'المخ أسرع', c: 'white' }, { t: 'حرارة أكتر', c: 'orange', at: 5 }], icon: 'brain', mood: 'happy', fx: 'sparkle', char: 'left' },
-      { speaker: 'narrator', text: 'وبعد عشرين دقيقة بتلاقي الغطا على الأرض', headline: [{ t: 'بعد 20 دقيقة', c: 'white' }, { t: 'الغطا على الأرض', c: 'red', at: 3 }], icon: 'clock', mood: 'surprised', fx: 'none', char: 'right' },
+      { speaker: 'narrator', text: 'هل فكرت ليه جسمك بيسخن وانت نايم؟', headline: [{ t: 'ليه جسمك بيسخن؟', c: 'white' }], icon: 'thermometer', sticker: 'thermometer', emoji: '🤔', mood: 'thinking', fx: 'heat', char: 'right' },
+      { speaker: 'narrator', text: 'عشان المخ بيشتغل أسرع وبيطلّع حرارة أكتر', headline: [{ t: 'المخ أسرع', c: 'white' }, { t: 'حرارة أكتر', c: 'orange', at: 5 }], icon: 'brain', sticker: 'brain', photo: 'night sky stars', mood: 'happy', fx: 'sparkle', char: 'left' },
+      { speaker: 'narrator', text: 'وبعد عشرين دقيقة بتلاقي الغطا على الأرض', headline: [{ t: 'بعد 20 دقيقة', c: 'white' }, { t: 'الغطا على الأرض', c: 'red', at: 3 }], icon: 'clock', sticker: 'alarm clock', mood: 'surprised', fx: 'none', char: 'right' },
       { speaker: 'narrator', text: 'ودا طبيعي جدا، فمتقلقش وغطّيه تاني', headline: [{ t: 'طبيعي جدا', c: 'green', icon: 'check' }], icon: 'check', emoji: '💤', mood: 'happy', fx: 'zzz', char: 'none' }
     ]
   };

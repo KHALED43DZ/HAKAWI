@@ -217,6 +217,26 @@
     c.restore();
   }
 
+  /* أيقونة/ملصق جاهز (كانفس أو صورة) بحجم r */
+  function drawSticker(c, img, x, y, r, t) {
+    const iw = img.naturalWidth || img.width || 1, ih = img.naturalHeight || img.height || 1, sz = r * 1.8, ar = iw / ih;
+    const w = ar >= 1 ? sz : sz * ar, h = ar >= 1 ? sz / ar : sz;
+    c.save(); c.translate(x, y + Math.sin(t * 2) * r * 0.05); c.rotate(Math.sin(t * 1.6) * 0.05);
+    c.fillStyle = 'rgba(255,255,255,0.10)'; c.beginPath(); c.arc(0, 0, sz * 0.55, 0, TAU); c.fill();
+    c.shadowColor = 'rgba(0,0,0,.35)'; c.shadowBlur = r * 0.25; c.shadowOffsetY = r * 0.08;
+    c.drawImage(img, -w / 2, -h / 2, w, h); c.restore();
+  }
+  /* صورة خلفية بملء الإطار مع حركة تقريب بطيئة وتعتيم لقراءة النص */
+  function drawPhotoBg(c, W, H, L, img, shotT, dur) {
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    const k = Math.max(W / iw, H / ih) * (1 + 0.07 * clamp(shotT / Math.max(1, dur), 0, 1));
+    c.fillStyle = '#10112c'; c.fillRect(0, 0, W, H);
+    c.drawImage(img, (W - iw * k) / 2, (H - ih * k) / 2, iw * k, ih * k);
+    const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, 'rgba(8,9,32,.50)'); g.addColorStop(0.5, 'rgba(8,9,32,.22)'); g.addColorStop(1, 'rgba(8,9,32,.68)');
+    c.fillStyle = g; c.fillRect(0, 0, W, H);
+    return L.box.y + L.box.h * 0.82;
+  }
+
   function drawEmoji(c, ch, x, y, r, t) {
     c.save(); c.translate(x, y);
     c.fillStyle = 'rgba(255,255,255,0.16)'; c.beginPath(); c.arc(0, 0, r * 1.05, 0, TAU); c.fill();
@@ -427,7 +447,7 @@
     if (idx < 0) idx = t < 0 ? 0 : project.shots.length - 1;
     const shot = project.shots[idx], shotT = t - shot.start;
     c.save(); c.clearRect(0, 0, W, H);
-    const floorY = drawBackground(c, W, H, L, shot.theme, t, shotT);
+    const floorY = shot.photoImg ? drawPhotoBg(c, W, H, L, shot.photoImg, shotT, shot.dur) : drawBackground(c, W, H, L, shot.theme, t, shotT);
     const b = L.box, u = Math.min(b.w * 0.9, b.h);
     const slotX = { left: b.x + b.w * (L.land ? 0.24 : 0.24), center: b.x + b.w * 0.5, right: b.x + b.w * (L.land ? 0.76 : 0.76) };
     const hasChar = shot.char && shot.char !== 'none';
@@ -438,8 +458,9 @@
     const px = slotX[propSlot], py = floorY - u * (hasChar ? 0.42 : 0.4);
     const pIn = easeBack(shotT / 0.45);
     const pr = u * (hasChar ? 0.27 : 0.34);
-    if (shot.icon) { c.save(); c.translate(px, py); c.scale(pIn, pIn); c.translate(-px, -py); drawIcon(c, shot.icon, px, py + Math.sin(t * 2) * u * 0.012, pr, t); c.restore(); }
-    if (shot.emoji) {
+    if (shot.stickerImg) { c.save(); c.translate(px, py); c.scale(pIn, pIn); c.translate(-px, -py); drawSticker(c, shot.stickerImg, px, py, pr, t); c.restore(); }
+    else if (shot.icon) { c.save(); c.translate(px, py); c.scale(pIn, pIn); c.translate(-px, -py); drawIcon(c, shot.icon, px, py + Math.sin(t * 2) * u * 0.012, pr, t); c.restore(); }
+    if (shot.emoji && !shot.stickerImg) {
       const ex = shot.icon && !hasChar ? px + pr * 1.5 : px;
       const ey = shot.icon ? (hasChar ? py - pr * 1.6 : py - pr * 0.95) : py;
       const es = easeBack((shotT - 0.15) / 0.45);
@@ -526,7 +547,7 @@
         wi = clamp(wi, 0, nW - 1);
         return Object.assign({}, ln, { atSec: k === 0 && wi === 0 ? 0.1 : Math.max(0.1, (words[wi] ? words[wi].s : 0.1) - 0.08) });
       });
-      shots.push({ start: cursor, dur, lead: LEAD, theme: sh.bg || script.theme || 'night', text: sh.text, words, chunks: makeChunks(words, dur), headline, icon: sh.icon, emoji: sh.emoji, mood: sh.mood, fx: sh.fx, char: sh.char, speaker: sh.speaker, env: an.env });
+      shots.push({ start: cursor, dur, lead: LEAD, theme: sh.bg || script.theme || 'night', text: sh.text, words, chunks: makeChunks(words, dur), headline, icon: sh.icon, emoji: sh.emoji, stickerRef: sh.stickerRef, photoRef: sh.photoRef, mood: sh.mood, fx: sh.fx, char: sh.char, speaker: sh.speaker, env: an.env });
       cursor += dur;
     });
     return { shots, total: cursor, style };

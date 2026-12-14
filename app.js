@@ -1,7 +1,7 @@
 /* app.js — الواجهة وتنسيق خط الإنتاج: (بحث) ← سيناريو ← صوت ← رسم وتسجيل ← حفظ */
 (function () {
   'use strict';
-  const VERSION = '1.2.0';
+  const VERSION = '1.3.0';
   const $ = (id) => document.getElementById(id);
   const S = Settings.load();
   const save = () => Settings.save(S);
@@ -45,9 +45,9 @@
   updateHint();
 
   /* ---------- الخطوات ---------- */
-  const STEPS = [['research', 'بحث'], ['script', 'سيناريو'], ['tashkeel', 'تشكيل'], ['voice', 'صوت'], ['render', 'رسم'], ['save', 'حفظ']];
-  function initSteps(useSearch, useTash) {
-    $('steps').innerHTML = STEPS.map(([k, l]) => `<li data-s="${k}" class="${(k === 'research' && !useSearch) || (k === 'tashkeel' && !useTash) ? 'hidden' : ''}">${l}</li>`).join('');
+  const STEPS = [['research', 'بحث'], ['script', 'سيناريو'], ['assets', 'أصول'], ['tashkeel', 'تشكيل'], ['voice', 'صوت'], ['render', 'رسم'], ['save', 'حفظ']];
+  function initSteps(useSearch, useTash, useAssets) {
+    $('steps').innerHTML = STEPS.map(([k, l]) => `<li data-s="${k}" class="${(k === 'research' && !useSearch) || (k === 'tashkeel' && !useTash) || (k === 'assets' && !useAssets) ? 'hidden' : ''}">${l}</li>`).join('');
   }
   function step(k, state) {
     const li = $('steps').querySelector(`[data-s="${k}"]`); if (!li) return;
@@ -141,7 +141,8 @@
     setBusy(true); progress(0); $('recNote').classList.add('hidden'); $('stageWrap').classList.add('hidden');
     const demo = !!opt.demo, useSearch = !demo && S.search && !opt.script;
     const useTash = !demo && !!S.tashkeel && !opt.audios;
-    initSteps(useSearch, useTash);
+    const useAssets = !!(S.stickers || S.photos);
+    initSteps(useSearch, useTash, useAssets);
     $('work').scrollIntoView({ behavior: 'smooth', block: 'start' });
     try {
       const poolT = new Gemini.KeyPool(S.keys), poolA = new Gemini.KeyPool(S.audioKeys || S.keys), sig = abort.signal;
@@ -153,7 +154,7 @@
           if (useSearch) { step('research', 'on'); status('أبحث في الويب عن الموضوع…'); try { research = await Gemini.research(params.idea, poolT, { signal: sig, model: S.textModel, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية') }); step('research', 'done'); } catch (e) { if (e.name === 'AbortError') throw e; log('تخطّيت البحث: ' + e.message); step('research', 'done'); } }
           step('script', 'on'); status('أكتب السيناريو…'); progress(0.15);
           const recent = (await DB.all('projects').catch(() => [])).sort((a, b) => b.created - a.created).slice(0, 10).map((p) => p.title);
-          script = await Gemini.generateScript(Object.assign({}, params, { research, recent, textModel: S.textModel }), poolT, { signal: sig, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية'), onLog: log });
+          script = await Gemini.generateScript(Object.assign({}, params, { research, recent, textModel: S.textModel, stickers: !!S.stickers, photos: !!S.photos }), poolT, { signal: sig, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية'), onLog: log });
         }
         step('script', 'done'); log('العنوان: ' + script.title);
         if (S.review && !demo) { status('بانتظار مراجعتك للسيناريو…'); script = await reviewScript(script); }
@@ -167,14 +168,24 @@
         } catch (e) { if (e.name === 'AbortError') throw e; log('تعذّر التشكيل، سيُنطق النص كما هو: ' + e.message); toast('تعذّر تشكيل النص، سيُنطق كما هو'); }
         step('tashkeel', 'done'); progress(1);
       }
+      let assetsP = null;
+      if (useAssets) {
+        step('assets', 'on'); log('أجلب الأيقونات والصور المطلوبة بالتوازي مع الصوت…');
+        assetsP = Assets.load(script, { stickers: !!S.stickers, photos: !!S.photos, allowAttr: !!S.stickerAttr, photoAttr: !!S.photoAttr, orient: S.orient, cacheOnly: !!opt.audios, signal: sig, onLog: log })
+          .then((r) => { step('assets', 'done'); return r; })
+          .catch((e) => { if (e.name === 'AbortError') throw e; log('تعذّر جلب الأصول: ' + e.message); step('assets', 'done'); return null; });
+        assetsP.catch(() => {});
+      }
       let audios = opt.audios;
       if (!audios) {
         step('voice', 'on'); status('أولّد الأصوات…'); progress(0);
         audios = await makeVoices(script, demo, sig, poolA); step('voice', 'done');
       } else step('voice', 'done');
       // الرسم والتسجيل
+      const assets = assetsP ? await assetsP : null;
       step('render', 'on'); await ensureFont();
       const project = Stage.buildTimeline(script, audios, styleObj());
+      if (assets) { project.shots.forEach((sh, i) => { if (assets.stickers[i]) sh.stickerImg = assets.stickers[i]; if (assets.photos[i]) sh.photoImg = assets.photos[i]; }); script.credits = assets.credits; }
       const cv = $('cv'); sizeCanvas(cv); $('stageWrap').classList.remove('hidden');
       status('أسجّل الفيديو… (' + Math.round(project.total) + ' ثانية)'); $('recNote').classList.remove('hidden'); progress(0);
       const runner = new Recorder.Runner(project, audios, { music: !!S.music, sfx: !!S.sfx }); current.runner = runner;
@@ -188,7 +199,7 @@
         await DB.put('videos', { id, projectId: id, title: script.title, created: Date.now(), mime: res.mime, blob: res.blob, dur: project.total, thumb, orient: S.orient });
       } catch (e) { log('تعذّر الحفظ في المكتبة: ' + e.message); toast('تعذّر الحفظ في المكتبة، لكن يمكنك تنزيل الفيديو الآن'); }
       step('save', 'done'); progress(1); status('تم ✅');
-      showResult({ id, title: script.title, blob: res.blob, mime: res.mime, dur: project.total });
+      showResult({ id, title: script.title, blob: res.blob, mime: res.mime, dur: project.total, credits: script.credits || [] });
     } catch (e) {
       $('recNote').classList.add('hidden');
       if (e.name === 'AbortError') { status('أُلغي.'); toast('أُلغي الإنتاج'); }
@@ -203,7 +214,9 @@
     card.innerHTML = `<h2>${esc(v.title)}</h2><video src="${url}" controls playsinline></video>
       <div class="meta">${Math.round(v.dur)} ثانية · ${mb} ميغابايت · ${v.mime}</div>
       <div class="row"><a class="btn primary" href="${url}" download="${esc(fname)}">⬇ تنزيل</a><button class="ghost" id="shareBtn" type="button">مشاركة</button></div>
+      ${v.credits && v.credits.length ? `<details class="credits"><summary>المصادر والتراخيص (${v.credits.length})</summary><pre>${esc(Assets.creditsText(v.credits))}</pre><button class="ghost sm" id="copyCred" type="button">نسخ القائمة</button></details>` : ''}
       ${/webm/.test(v.mime) ? '<p class="hint">متصفحك يسجّل بصيغة WebM. يعمل في أغلب المشغّلات، وللنشر على بعض التطبيقات قد تحتاج تحويله إلى MP4.</p>' : ''}`;
+    if ($('copyCred')) $('copyCred').onclick = async () => { try { await navigator.clipboard.writeText(Assets.creditsText(v.credits)); toast('نُسخت قائمة المصادر'); } catch (_) { toast('تعذّر النسخ'); } };
     $('shareBtn').onclick = async () => { const f = new File([v.blob], fname, { type: v.mime }); try { if (navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f], title: v.title }); else toast('المشاركة غير مدعومة هنا، استعمل التنزيل'); } catch (_) {} };
     card.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -267,6 +280,14 @@
         <div class="kv"><label class="lbl" for="s_scale">حجم الترجمة</label><div class="range"><input type="range" id="s_scale" min="0.7" max="1.4" step="0.05"><b id="s_scaleV"></b></div></div>
         <div class="kv"><label class="lbl" for="s_y">موضع الترجمة السفلية</label><div class="range"><input type="range" id="s_y" min="0.62" max="0.94" step="0.01"><b id="s_yV"></b></div></div>
         <label class="sw"><input type="checkbox" id="s_indic"><i></i><span>أرقام هندية (٢٠) في العناوين</span></label></div>
+      <div class="set-sec"><h2>أيقونات وصور من الإنترنت</h2>
+        <label class="sw"><input type="checkbox" id="s_stk"><i></i><span>أيقونات جاهزة من Iconify (تُخزَّن بعد أول جلب)</span></label>
+        <label class="sw"><input type="checkbox" id="s_stkA"><i></i><span>السماح بمجموعات تتطلب ذكر المصدر (CC-BY)</span></label>
+        <label class="sw"><input type="checkbox" id="s_ph"><i></i><span>صور خلفية من Openverse (اختياري)</span></label>
+        <label class="sw"><input type="checkbox" id="s_phA"><i></i><span>السماح بصور CC-BY (تتطلب ذكر المصدر)</span></label>
+        <div class="row" style="margin-top:8px"><button class="ghost sm" id="s_atest" type="button">اختبار المصادر</button><button class="danger sm" id="s_aclear" type="button">مسح الذاكرة المؤقتة</button></div>
+        <ul class="tests" id="s_aout"></ul><p class="hint" id="s_acount"></p>
+        <p class="hint">يختار Gemini كلمة بحث لكل لقطة. لا تُستعمل إلا الأصول ذات التراخيص المسموحة (MIT وApache وCC0 وغيرها)، وتظهر قائمة المصادر مع كل فيديو. إن لم يوجد شيء مناسب تبقى الرسوم المدمجة.</p></div>
       <div class="set-sec"><h2>النماذج</h2>
         <div class="row"><button class="ghost sm" id="s_fetch" type="button">⟳ جلب النماذج المتاحة</button><span class="hint" id="s_fetchOut"></span></div>
         <div class="kv"><label class="lbl" for="s_tm">نموذج التحليل (السيناريو والبحث)</label><select id="s_tm" dir="ltr"></select><div class="h">نماذج Gemini النصية فقط.</div></div>
@@ -322,6 +343,14 @@
     });
     bind('s_w', (e) => { S.workers = +e.value; }, (e) => { e.value = String(S.workers); });
     bind('s_bar', (e) => { S.barColor = /^#[0-9a-f]{3,8}$/i.test(e.value.trim()) ? e.value.trim() : Settings.DEFAULTS.barColor; }, (e) => { e.value = S.barColor; });
+    [['s_stk', 'stickers'], ['s_stkA', 'stickerAttr'], ['s_ph', 'photos'], ['s_phA', 'photoAttr']].forEach(([id, k]) => { $(id).checked = !!S[k]; $(id).addEventListener('change', () => { S[k] = $(id).checked; save(); }); });
+    const showCount = async () => { $('s_acount').textContent = 'عناصر محفوظة في الذاكرة المؤقتة: ' + (await Assets.cacheCount()); }; showCount();
+    $('s_atest').addEventListener('click', async () => {
+      const ul = $('s_aout'); ul.innerHTML = '<li>أختبر المصادر…</li>'; $('s_atest').disabled = true;
+      const r = await Assets.selfTest(!!S.stickerAttr);
+      ul.innerHTML = r.map((x) => `<li>${x.ok ? '✅' : '❌'} ${esc(x.name)} — ${esc(x.msg)}</li>`).join(''); $('s_atest').disabled = false; showCount();
+    });
+    $('s_aclear').addEventListener('click', async () => { if (confirm('مسح كل الأيقونات والصور المخزّنة؟')) { await Assets.clearCache(); showCount(); toast('مُسحت الذاكرة المؤقتة'); } });
     $('s_test').addEventListener('click', async () => {
       const pool = new Gemini.KeyPool(S.keys), out = $('s_testOut'); if (!pool.size) { out.textContent = 'أدخل مفتاحاً أولاً'; return; }
       out.textContent = 'أختبر…'; const r = await Gemini.testKey(pool.keys[0].k, S.textModel); out.textContent = r.ok ? '✅ ' + (r.msg || 'المفتاح يعمل') : '❌ ' + r.msg;
