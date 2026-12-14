@@ -1,0 +1,281 @@
+/* app.js — الواجهة وتنسيق خط الإنتاج: (بحث) ← سيناريو ← صوت ← رسم وتسجيل ← حفظ */
+(function () {
+  'use strict';
+  const VERSION = '1.0.0';
+  const $ = (id) => document.getElementById(id);
+  const S = Settings.load();
+  const save = () => Settings.save(S);
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  $('ver').textContent = 'v' + VERSION;
+
+  /* ---------- أدوات ---------- */
+  let toastT;
+  function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 3200); }
+  function log(msg) { const p = $('log'); p.textContent += '[' + new Date().toLocaleTimeString('ar-DZ-u-nu-latn') + '] ' + msg + '\n'; p.scrollTop = p.scrollHeight; }
+  function fontStack() { return '"' + S.font + '", Cairo, Tajawal, "Noto Sans Arabic", "Noto Naskh Arabic", "DejaVu Sans", sans-serif'; }
+  function safeName(t) { return (String(t).replace(/[^\p{L}\p{N} ._-]/gu, '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'فيديو'); }
+  async function ensureFont() {
+    try { await Promise.race([Promise.all([document.fonts.load('900 40px "' + S.font + '"', 'نص عربي'), document.fonts.load('800 30px "' + S.font + '"', 'نص عربي')]), sleep(2500)]); } catch (_) {}
+  }
+
+  /* ---------- التبويبات ---------- */
+  document.querySelectorAll('.nav button').forEach((b) => b.addEventListener('click', () => {
+    document.querySelectorAll('.nav button').forEach((x) => x.classList.toggle('on', x === b));
+    document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
+    if (b.dataset.tab === 'lib') renderLibrary();
+    window.scrollTo({ top: 0 });
+  }));
+
+  /* ---------- نموذج الإنشاء ---------- */
+  function fillSelect(id, opts, cur) { const el = $(id); el.innerHTML = opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join(''); el.value = String(cur); el.addEventListener('change', () => { const v = el.value; S[id] = /^\d+$/.test(v) ? +v : v; save(); }); }
+  fillSelect('duration', [[20, '20 ثانية'], [30, '30 ثانية'], [45, '45 ثانية'], [60, 'دقيقة']], S.duration);
+  fillSelect('dialect', Object.entries(Gemini.DIALECTS).map(([k, v]) => [k, v.label]), S.dialect);
+  fillSelect('orient', [['port', 'عمودي 9:16'], ['land', 'أفقي 16:9']], S.orient);
+  fillSelect('quality', [[480, '480p (أسرع)'], [720, '720p'], [1080, '1080p (أثقل)']], S.quality);
+  ['review', 'search', 'music', 'sfx'].forEach((id) => { $(id).checked = !!S[id]; $(id).addEventListener('change', () => { S[id] = $(id).checked; save(); }); });
+  const kinds = $('kinds');
+  kinds.innerHTML = Object.entries(Gemini.KINDS).map(([k, v]) => `<button type="button" class="chip" role="radio" data-k="${k}" aria-checked="${S.kind === k}">${esc(v.label)}</button>`).join('');
+  kinds.addEventListener('click', (e) => { const b = e.target.closest('.chip'); if (!b) return; S.kind = b.dataset.k; save(); kinds.querySelectorAll('.chip').forEach((x) => x.setAttribute('aria-checked', x === b)); });
+  $('dice').addEventListener('click', () => { $('idea').value = Gemini.SEEDS[Math.floor(Math.random() * Gemini.SEEDS.length)]; });
+  function updateHint() {
+    const has = new Gemini.KeyPool(S.keys).size > 0;
+    $('startHint').textContent = has ? 'التسجيل يجري بزمن الفيديو الحقيقي: فيديو 30 ثانية يستغرق نحو 30 ثانية بعد التوليد.' : 'لإنتاج حقيقي أضف مفتاح Gemini من تبويب الإعدادات. أو اضغط «جرّب بلا مفتاح» لمعاينة الشكل بصوت اصطناعي.';
+  }
+  updateHint();
+
+  /* ---------- الخطوات ---------- */
+  const STEPS = [['research', 'بحث'], ['script', 'سيناريو'], ['voice', 'صوت'], ['render', 'رسم'], ['save', 'حفظ']];
+  function initSteps(useSearch) {
+    $('steps').innerHTML = STEPS.map(([k, l]) => `<li data-s="${k}" class="${k === 'research' && !useSearch ? 'hidden' : ''}">${l}</li>`).join('');
+  }
+  function step(k, state) {
+    const li = $('steps').querySelector(`[data-s="${k}"]`); if (!li) return;
+    li.classList.remove('on', 'done'); if (state) li.classList.add(state);
+  }
+  const progress = (f) => { $('barFill').style.width = Math.round(Math.max(0, Math.min(1, f)) * 100) + '%'; };
+  const status = (t) => { $('status').textContent = t; log(t); };
+
+  /* ---------- مراجعة السيناريو ---------- */
+  function reviewScript(script) {
+    return new Promise((resolve, reject) => {
+      const card = $('review-card'); card.classList.remove('hidden');
+      const colorOpts = Object.keys(Stage.COLORS).map((c) => `<option value="${c}">${{ white: 'أبيض', yellow: 'أصفر', orange: 'برتقالي', red: 'أحمر', green: 'أخضر', blue: 'أزرق', pink: 'وردي' }[c]}</option>`).join('');
+      card.innerHTML = `<h2>راجع السيناريو</h2><p class="hint">عدّل النص المنطوق والعناوين كما تريد، فهذا هو ما سيُقرأ ويُكتب على الشاشة.</p><div id="shots"></div>
+        <div class="row"><button id="rvGo" class="primary" type="button">إنتاج الفيديو ←</button><button id="rvCancel" class="ghost" type="button">إلغاء</button></div>`;
+      const box = card.querySelector('#shots');
+      script.shots.forEach((sh, i) => {
+        const d = document.createElement('div'); d.className = 'shot';
+        d.innerHTML = `<div class="hd"><span>لقطة ${i + 1}</span><button type="button" class="danger sm" data-del="${i}">حذف</button></div>
+          <textarea rows="2" data-t="${i}" aria-label="التعليق الصوتي">${esc(sh.text)}</textarea>
+          ${(sh.headline || []).map((h, k) => `<div class="hl"><input type="text" data-h="${i}.${k}" value="${esc(h.t)}" aria-label="سطر عنوان"><select data-c="${i}.${k}">${colorOpts}</select></div>`).join('')}`;
+        box.appendChild(d);
+        (sh.headline || []).forEach((h, k) => { d.querySelector(`[data-c="${i}.${k}"]`).value = h.c; });
+      });
+      box.addEventListener('input', (e) => {
+        const t = e.target;
+        if (t.dataset.t !== undefined) script.shots[+t.dataset.t].text = t.value;
+        if (t.dataset.h) { const [i, k] = t.dataset.h.split('.').map(Number); script.shots[i].headline[k].t = t.value; }
+        if (t.dataset.c) { const [i, k] = t.dataset.c.split('.').map(Number); script.shots[i].headline[k].c = t.value; }
+      });
+      box.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-del]'); if (!b) return;
+        if (script.shots.length <= 3) return toast('يلزم 3 لقطات على الأقل');
+        script.shots.splice(+b.dataset.del, 1); card.classList.add('hidden'); reviewScript(script).then(resolve, reject);
+      });
+      card.querySelector('#rvGo').onclick = () => { script.shots.forEach((s) => { s.text = s.text.trim(); s.headline = (s.headline || []).filter((h) => h.t.trim()); }); card.classList.add('hidden'); resolve(script); };
+      card.querySelector('#rvCancel').onclick = () => { card.classList.add('hidden'); reject(new DOMException('أُلغي', 'AbortError')); };
+      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+
+  /* ---------- الصوت ---------- */
+  async function makeVoices(script, demo, signal, poolA) {
+    const audios = new Array(script.shots.length), SPK = Stage.SPEAKERS;
+    let done = 0, next = 0;
+    const worker = async () => {
+      while (next < script.shots.length) {
+        const i = next++, sh = script.shots[i];
+        if (demo) { audios[i] = Sound.demoVoice(sh.text, Math.max(0, SPK.indexOf(sh.speaker))); await sleep(30); }
+        else {
+          audios[i] = await Gemini.tts({ text: sh.text, voice: S.voices[sh.speaker] || 'Kore', style: S.ttsStyle || 'lively, friendly, natural pace', model: S.ttsModel }, poolA, { signal, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية'), onLog: log });
+        }
+        done++; progress(done / script.shots.length); status('الصوت ' + done + ' / ' + script.shots.length);
+      }
+    };
+    await Promise.all(Array.from({ length: demo ? 1 : Math.max(1, Math.min(4, +S.workers || 2)) }, worker));
+    return audios;
+  }
+
+  /* ---------- الرسم والتسجيل ---------- */
+  function styleObj() { return { fontFamily: fontStack(), badge: S.badge, indic: !!S.indic, karaoke: S.subStyle === 'karaoke', barColor: S.barColor, subScale: +S.subScale || 1, subY: +S.subY || 0.826 }; }
+  function sizeCanvas(cv) { const d = Recorder.dims(S.quality, S.orient); cv.width = d.W; cv.height = d.H; cv.style.aspectRatio = d.W + ' / ' + d.H; cv.style.maxWidth = S.orient === 'land' ? '100%' : 'min(100%, ' + Math.round(62 * d.W / d.H) + 'vh)'; }
+  function thumbOf(project, cv) {
+    const t = document.createElement('canvas'), w = 240; t.width = w; t.height = Math.round(w * cv.height / cv.width);
+    const c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height;
+    Stage.renderFrame(c.getContext('2d'), c.width, c.height, project, Math.min(project.total * 0.3, project.shots[0].dur * 0.8 + project.shots[0].start));
+    t.getContext('2d').drawImage(c, 0, 0, t.width, t.height); return t.toDataURL('image/jpeg', 0.7);
+  }
+
+  let current = null; // {abort, runner}
+  function setBusy(b) { $('go').disabled = b; $('demo').disabled = b; $('cancel').classList.toggle('hidden', !b); }
+
+  async function produce(opt) {
+    // opt: {demo, params, script?, audios?}
+    if (current) return;
+    const abort = new AbortController(); current = { abort, runner: null };
+    $('result').classList.add('hidden'); $('review-card').classList.add('hidden'); $('work').classList.remove('hidden'); $('log').textContent = '';
+    setBusy(true); progress(0); $('recNote').classList.add('hidden'); $('stageWrap').classList.add('hidden');
+    const demo = !!opt.demo, useSearch = !demo && S.search && !opt.script;
+    initSteps(useSearch);
+    $('work').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    try {
+      const poolT = new Gemini.KeyPool(S.keys), poolA = new Gemini.KeyPool(S.audioKeys || S.keys), sig = abort.signal;
+      let script = opt.script, params = opt.params;
+      if (!script) {
+        if (demo) { script = Gemini.normalize(JSON.parse(JSON.stringify(Gemini.DEMO)), { theme: S.theme }); }
+        else {
+          let research = '';
+          if (useSearch) { step('research', 'on'); status('أبحث في الويب عن الموضوع…'); try { research = await Gemini.research(params.idea, poolT, { signal: sig, model: S.textModel, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية') }); step('research', 'done'); } catch (e) { if (e.name === 'AbortError') throw e; log('تخطّيت البحث: ' + e.message); step('research', 'done'); } }
+          step('script', 'on'); status('أكتب السيناريو…'); progress(0.15);
+          const recent = (await DB.all('projects').catch(() => [])).sort((a, b) => b.created - a.created).slice(0, 10).map((p) => p.title);
+          script = await Gemini.generateScript(Object.assign({}, params, { research, recent, textModel: S.textModel }), poolT, { signal: sig, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية'), onLog: log });
+        }
+        step('script', 'done'); log('العنوان: ' + script.title);
+        if (S.review && !demo) { status('بانتظار مراجعتك للسيناريو…'); script = await reviewScript(script); }
+      }
+      let audios = opt.audios;
+      if (!audios) {
+        step('voice', 'on'); status('أولّد الأصوات…'); progress(0);
+        audios = await makeVoices(script, demo, sig, poolA); step('voice', 'done');
+      } else step('voice', 'done');
+      // الرسم والتسجيل
+      step('render', 'on'); await ensureFont();
+      const project = Stage.buildTimeline(script, audios, styleObj());
+      const cv = $('cv'); sizeCanvas(cv); $('stageWrap').classList.remove('hidden');
+      status('أسجّل الفيديو… (' + Math.round(project.total) + ' ثانية)'); $('recNote').classList.remove('hidden'); progress(0);
+      const runner = new Recorder.Runner(project, audios, { music: !!S.music, sfx: !!S.sfx }); current.runner = runner;
+      const res = await runner.run(cv, { record: true, quality: S.quality, signal: sig, onTime: (t, tot) => { progress(t / tot); } });
+      $('recNote').classList.add('hidden');
+      if (res.aborted || !res.blob) throw new DOMException('أُلغي', 'AbortError');
+      step('render', 'done'); step('save', 'on'); status('أحفظ النتيجة…');
+      const id = DB.id(), thumb = thumbOf(project, cv);
+      try {
+        await DB.put('projects', { id, title: script.title, created: Date.now(), script, params: params || {}, audio: audios.map((a) => ({ rate: a.rate, buf: Sound.f32ToI16(a.pcm) })), orient: S.orient });
+        await DB.put('videos', { id, projectId: id, title: script.title, created: Date.now(), mime: res.mime, blob: res.blob, dur: project.total, thumb, orient: S.orient });
+      } catch (e) { log('تعذّر الحفظ في المكتبة: ' + e.message); toast('تعذّر الحفظ في المكتبة، لكن يمكنك تنزيل الفيديو الآن'); }
+      step('save', 'done'); progress(1); status('تم ✅');
+      showResult({ id, title: script.title, blob: res.blob, mime: res.mime, dur: project.total });
+    } catch (e) {
+      $('recNote').classList.add('hidden');
+      if (e.name === 'AbortError') { status('أُلغي.'); toast('أُلغي الإنتاج'); }
+      else { status('تعذّر الإكمال: ' + e.message); toast(e.message.slice(0, 120)); console.error(e); }
+    } finally { current = null; setBusy(false); }
+  }
+
+  function extFor(mime) { return /mp4/.test(mime) ? 'mp4' : 'webm'; }
+  function showResult(v) {
+    const url = URL.createObjectURL(v.blob), card = $('result'); card.classList.remove('hidden'); card.classList.add('result');
+    const fname = safeName(v.title) + '.' + extFor(v.mime), mb = (v.blob.size / 1048576).toFixed(1);
+    card.innerHTML = `<h2>${esc(v.title)}</h2><video src="${url}" controls playsinline></video>
+      <div class="meta">${Math.round(v.dur)} ثانية · ${mb} ميغابايت · ${v.mime}</div>
+      <div class="row"><a class="btn primary" href="${url}" download="${esc(fname)}">⬇ تنزيل</a><button class="ghost" id="shareBtn" type="button">مشاركة</button></div>
+      ${/webm/.test(v.mime) ? '<p class="hint">متصفحك يسجّل بصيغة WebM. يعمل في أغلب المشغّلات، وللنشر على بعض التطبيقات قد تحتاج تحويله إلى MP4.</p>' : ''}`;
+    $('shareBtn').onclick = async () => { const f = new File([v.blob], fname, { type: v.mime }); try { if (navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f], title: v.title }); else toast('المشاركة غير مدعومة هنا، استعمل التنزيل'); } catch (_) {} };
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  $('go').addEventListener('click', () => {
+    const idea = $('idea').value.trim();
+    if (!new Gemini.KeyPool(S.keys).size) { toast('أضف مفتاح Gemini من الإعدادات، أو جرّب الوضع التجريبي'); return; }
+    if (idea.length < 4) { toast('اكتب فكرة الفيديو أولاً'); $('idea').focus(); return; }
+    produce({ params: { idea, kind: S.kind, dialect: S.dialect, duration: S.duration, theme: S.theme } });
+  });
+  $('demo').addEventListener('click', () => produce({ demo: true, params: { idea: 'تجريبي' } }));
+  $('cancel').addEventListener('click', () => { if (current) { current.abort.abort(); if (current.runner) current.runner.stop(); } });
+
+  /* ---------- المكتبة ---------- */
+  const fmtDate = (ts) => new Date(ts).toLocaleDateString('ar-DZ-u-nu-latn', { day: 'numeric', month: 'short' });
+  async function renderLibrary() {
+    const list = $('libList'); let vids = [];
+    try { vids = (await DB.all('videos')).sort((a, b) => b.created - a.created); } catch (_) {}
+    $('libEmpty').classList.toggle('hidden', vids.length > 0);
+    list.innerHTML = vids.map((v) => `<div class="item" data-id="${v.id}"><img class="${v.orient === 'land' ? 'land' : ''}" src="${v.thumb || ''}" alt="" data-play="${v.id}"><div class="t">${esc(v.title)}</div><div class="d">${fmtDate(v.created)} · ${Math.round(v.dur)} ث · ${(v.blob.size / 1048576).toFixed(1)} م.ب</div>
+      <div class="b"><button class="ghost" data-play="${v.id}" type="button">▶</button><button class="ghost" data-dl="${v.id}" type="button">⬇</button><button class="ghost" data-re="${v.id}" type="button" title="إعادة التصيير">↻</button><button class="danger" data-rm="${v.id}" type="button">🗑</button></div></div>`).join('');
+    list._vids = new Map(vids.map((v) => [v.id, v]));
+  }
+  $('libList').addEventListener('click', async (e) => {
+    const t = e.target.closest('[data-play],[data-dl],[data-re],[data-rm]'); if (!t) return;
+    const list = $('libList'), id = t.dataset.play || t.dataset.dl || t.dataset.re || t.dataset.rm, v = list._vids.get(id); if (!v) return;
+    if (t.dataset.play) { const url = URL.createObjectURL(v.blob); $('pv').src = url; $('pdl').href = url; $('pdl').download = safeName(v.title) + '.' + extFor(v.mime); $('player').showModal(); $('pv').play().catch(() => {}); }
+    else if (t.dataset.dl) { const a = document.createElement('a'); a.href = URL.createObjectURL(v.blob); a.download = safeName(v.title) + '.' + extFor(v.mime); a.click(); }
+    else if (t.dataset.rm) { if (confirm('حذف «' + v.title + '» نهائياً؟')) { await DB.del('videos', id); await DB.del('projects', id); renderLibrary(); } }
+    else if (t.dataset.re) {
+      const p = await DB.get('projects', id); if (!p) return toast('المشروع غير محفوظ');
+      document.querySelector('.nav [data-tab=create]').click();
+      produce({ script: p.script, audios: p.audio.map((a) => ({ rate: a.rate, pcm: Sound.i16ToF32(a.buf) })), params: p.params });
+    }
+  });
+  $('pclose').addEventListener('click', () => { $('pv').pause(); $('player').close(); });
+  $('player').addEventListener('close', () => { $('pv').pause(); });
+
+  /* ---------- الإعدادات ---------- */
+  function renderSettings() {
+    const f = $('setForm'), vopts = (cur) => Gemini.VOICES.map((v) => `<option ${v === cur ? 'selected' : ''}>${v}</option>`).join('');
+    f.innerHTML = `
+      <div class="set-sec"><h2>مفاتيح Gemini</h2>
+        <div class="kv"><label class="lbl" for="s_keys">مفاتيح النص والبحث (مفتاح في كل سطر)</label><textarea id="s_keys" rows="3" class="txt" dir="ltr" placeholder="AIza..." autocomplete="off" spellcheck="false"></textarea><div class="h">من aistudio.google.com/apikey. عدة مفاتيح تتناوب تلقائياً عند امتلاء الحصة.</div></div>
+        <div class="kv"><label class="lbl" for="s_akeys">مفاتيح الصوت (اختياري، وإلا استُعملت السابقة)</label><textarea id="s_akeys" rows="2" class="txt" dir="ltr" placeholder="AIza..." autocomplete="off" spellcheck="false"></textarea></div>
+        <div class="row"><button class="ghost sm" id="s_test" type="button">اختبار المفتاح</button><span class="hint" id="s_testOut"></span></div>
+        <p class="hint">المفاتيح تُخزَّن في هذا المتصفح فقط وتُرسل إلى Google مباشرة، ولا تمرّ بأي خادم آخر.</p></div>
+      <div class="set-sec"><h2>الأصوات</h2>
+        <div class="grid2">
+          <label class="field"><span>الراوية</span><select id="v_narrator">${vopts(S.voices.narrator)}</select></label>
+          <label class="field"><span>الطفل</span><select id="v_kid">${vopts(S.voices.kid)}</select></label>
+          <label class="field"><span>الجدّ</span><select id="v_elder">${vopts(S.voices.elder)}</select></label>
+        </div>
+        <div class="kv"><label class="lbl" for="s_style">أسلوب الإلقاء (اختياري، بالإنجليزية يعمل أفضل)</label><input type="text" id="s_style" placeholder="lively, friendly, natural pace"></div></div>
+      <div class="set-sec"><h2>الترجمة والعناوين</h2>
+        <div class="kv"><label class="lbl" for="s_badge">الوسم أعلى اليمين (فارغ لإخفائه)</label><input type="text" id="s_badge"></div>
+        <div class="grid2">
+          <label class="field"><span>نمط الترجمة</span><select id="s_sub"><option value="plain">كما في الفيديو (عبارات بيضاء)</option><option value="karaoke">كاريوكي (تلوين الكلمة الحالية)</option></select></label>
+          <label class="field"><span>الخط</span><select id="s_font"><option>Cairo</option><option>Tajawal</option><option>Almarai</option><option>Noto Kufi Arabic</option></select></label>
+        </div>
+        <div class="kv"><label class="lbl" for="s_scale">حجم الترجمة</label><div class="range"><input type="range" id="s_scale" min="0.7" max="1.4" step="0.05"><b id="s_scaleV"></b></div></div>
+        <div class="kv"><label class="lbl" for="s_y">موضع الترجمة السفلية</label><div class="range"><input type="range" id="s_y" min="0.62" max="0.94" step="0.01"><b id="s_yV"></b></div></div>
+        <label class="sw"><input type="checkbox" id="s_indic"><i></i><span>أرقام هندية (٢٠) في العناوين</span></label></div>
+      <div class="set-sec"><h2>متقدّم</h2>
+        <div class="grid2">
+          <label class="field"><span>نموذج النص</span><input type="text" id="s_tm" dir="ltr"></label>
+          <label class="field"><span>نموذج الصوت</span><input type="text" id="s_vm" dir="ltr"></label>
+          <label class="field"><span>طلبات صوت متوازية</span><select id="s_w"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+          <label class="field"><span>لون شريط التقدّم</span><input type="text" id="s_bar" dir="ltr"></label>
+        </div>
+        <div class="row" style="margin-top:12px"><button class="danger sm" id="s_reset" type="button">إعادة الإعدادات الافتراضية</button></div></div>`;
+    const bind = (id, get, set) => { const el = $(id); set(el); el.addEventListener('input', () => { get(el); save(); updateHint(); }); el.addEventListener('change', () => { get(el); save(); }); };
+    bind('s_keys', (e) => { S.keys = e.value; }, (e) => { e.value = S.keys; });
+    bind('s_akeys', (e) => { S.audioKeys = e.value; }, (e) => { e.value = S.audioKeys; });
+    ['narrator', 'kid', 'elder'].forEach((r) => bind('v_' + r, (e) => { S.voices[r] = e.value; }, () => {}));
+    bind('s_style', (e) => { S.ttsStyle = e.value; }, (e) => { e.value = S.ttsStyle; });
+    bind('s_badge', (e) => { S.badge = e.value; }, (e) => { e.value = S.badge; });
+    bind('s_sub', (e) => { S.subStyle = e.value; }, (e) => { e.value = S.subStyle; });
+    bind('s_font', (e) => { S.font = e.value; }, (e) => { e.value = S.font; });
+    bind('s_scale', (e) => { S.subScale = +e.value; $('s_scaleV').textContent = '×' + e.value; }, (e) => { e.value = S.subScale; $('s_scaleV').textContent = '×' + S.subScale; });
+    bind('s_y', (e) => { S.subY = +e.value; $('s_yV').textContent = Math.round(e.value * 100) + '%'; }, (e) => { e.value = S.subY; $('s_yV').textContent = Math.round(S.subY * 100) + '%'; });
+    bind('s_indic', (e) => { S.indic = e.checked; }, (e) => { e.checked = !!S.indic; });
+    bind('s_tm', (e) => { S.textModel = e.value.trim(); }, (e) => { e.value = S.textModel; });
+    bind('s_vm', (e) => { S.ttsModel = e.value.trim(); }, (e) => { e.value = S.ttsModel; });
+    bind('s_w', (e) => { S.workers = +e.value; }, (e) => { e.value = String(S.workers); });
+    bind('s_bar', (e) => { S.barColor = /^#[0-9a-f]{3,8}$/i.test(e.value.trim()) ? e.value.trim() : Settings.DEFAULTS.barColor; }, (e) => { e.value = S.barColor; });
+    $('s_test').addEventListener('click', async () => {
+      const pool = new Gemini.KeyPool(S.keys), out = $('s_testOut'); if (!pool.size) { out.textContent = 'أدخل مفتاحاً أولاً'; return; }
+      out.textContent = 'أختبر…'; const r = await Gemini.testKey(pool.keys[0].k, S.textModel); out.textContent = r.ok ? '✅ ' + (r.msg || 'المفتاح يعمل') : '❌ ' + r.msg;
+    });
+    $('s_reset').addEventListener('click', () => { if (confirm('إعادة كل الإعدادات (بما فيها المفاتيح)؟')) { localStorage.removeItem('hakawi.settings.v1'); location.reload(); } });
+  }
+  renderSettings();
+
+  /* ---------- PWA ---------- */
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  window.__hakawi = { S, produce, Stage };
+})();

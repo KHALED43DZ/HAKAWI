@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14153a">
+<meta name="color-scheme" content="dark">
+<title>حكاوي — استوديو الفيديو</title>
+<meta name="description" content="اكتب فكرتك ويصنع لك التطبيق فيديو بتعليق صوتي وترجمة كلمة بكلمة، كله داخل المتصفح.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;900&family=Tajawal:wght@500;700;900&family=Almarai:wght@700;800&family=Noto+Kufi+Arabic:wght@700;900&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo" aria-hidden="true">🎬</span><div><b>حكاوي</b><small>استوديو فيديو بالذكاء الاصطناعي</small></div></div>
+  <span class="ver" id="ver"></span>
+</header>
+
+<main>
+  <!-- ========== إنشاء ========== -->
+  <section id="tab-create" class="tab active" aria-label="إنشاء فيديو">
+    <div class="card">
+      <label class="lbl" for="idea">فكرة الفيديو</label>
+      <textarea id="idea" rows="3" placeholder="مثال: لماذا نتثاءب عندما نرى غيرنا يتثاءب؟"></textarea>
+      <div class="row end"><button id="dice" class="ghost sm" type="button">🎲 اقترح فكرة</button></div>
+
+      <span class="lbl">نوع المحتوى</span>
+      <div class="chips" id="kinds" role="radiogroup" aria-label="نوع المحتوى"></div>
+
+      <div class="grid2">
+        <label class="field"><span>المدة</span><select id="duration"></select></label>
+        <label class="field"><span>اللهجة</span><select id="dialect"></select></label>
+        <label class="field"><span>الاتجاه</span><select id="orient"></select></label>
+        <label class="field"><span>الجودة</span><select id="quality"></select></label>
+      </div>
+
+      <div class="toggles">
+        <label class="sw"><input type="checkbox" id="review"><i></i><span>مراجعة السيناريو قبل الإنتاج</span></label>
+        <label class="sw"><input type="checkbox" id="search"><i></i><span>بحث ويب لدعم المعلومات</span></label>
+        <label class="sw"><input type="checkbox" id="music"><i></i><span>موسيقى خلفية هادئة</span></label>
+        <label class="sw"><input type="checkbox" id="sfx"><i></i><span>مؤثرات خفيفة للعناوين</span></label>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="go" class="primary" type="button">ابدأ الإنتاج</button>
+      <button id="demo" class="ghost" type="button">جرّب بلا مفتاح</button>
+    </div>
+    <p class="hint" id="startHint"></p>
+
+    <div id="work" class="card hidden" aria-live="polite">
+      <ol class="steps" id="steps"></ol>
+      <div class="bar"><i id="barFill"></i></div>
+      <p class="status" id="status">جاهز</p>
+      <div class="stage-wrap" id="stageWrap"><canvas id="cv" width="360" height="640"></canvas></div>
+      <p class="hint warn hidden" id="recNote">⏺ التسجيل يجري بزمن الفيديو الحقيقي. أبقِ الشاشة مضاءة وهذه الصفحة مفتوحة حتى ينتهي.</p>
+      <details class="log"><summary>سجل العمليات</summary><pre id="log"></pre></details>
+      <div class="row end"><button id="cancel" class="danger sm" type="button">إلغاء</button></div>
+    </div>
+
+    <div id="review-card" class="card hidden"></div>
+    <div id="result" class="card hidden"></div>
+  </section>
+
+  <!-- ========== المكتبة ========== -->
+  <section id="tab-lib" class="tab" aria-label="مكتبتي">
+    <div class="card">
+      <h2>مكتبتي</h2>
+      <div id="libList" class="lib"></div>
+      <p class="hint" id="libEmpty">لا توجد فيديوهات محفوظة بعد.</p>
+    </div>
+  </section>
+
+  <!-- ========== الإعدادات ========== -->
+  <section id="tab-set" class="tab" aria-label="الإعدادات">
+    <div class="card" id="setForm"></div>
+  </section>
+</main>
+
+<nav class="nav" aria-label="التنقّل">
+  <button data-tab="create" class="on" type="button"><span>✨</span>إنشاء</button>
+  <button data-tab="lib" type="button"><span>🎞️</span>مكتبتي</button>
+  <button data-tab="set" type="button"><span>⚙️</span>الإعدادات</button>
+</nav>
+
+<dialog id="player"><div class="dlg"><video id="pv" controls playsinline></video><div class="row"><a id="pdl" class="btn" download>تنزيل</a><button id="pclose" class="ghost" type="button">إغلاق</button></div></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="stage.js"></script>
+<script src="audio.js"></script>
+<script src="db.js"></script>
+<script src="gemini.js"></script>
+<script src="recorder.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
