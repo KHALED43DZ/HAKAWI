@@ -10,7 +10,8 @@
   class QuotaError extends Error { constructor(msg, retryMs, zero) { super(msg); this.name = 'QuotaError'; this.retryMs = retryMs || 60000; this.zero = !!zero; } }
 
   class KeyPool {
-    constructor(text) {
+    constructor(text, sticky) {
+      this.sticky = !!sticky;
       const keys = String(text || '').split(/[\s,;]+/).map((s) => s.trim()).filter((s) => s.length > 15);
       this.keys = Array.from(new Set(keys)).map((k) => ({ k, cool: 0, dead: false, zero: new Set() }));
       this.i = 0;
@@ -30,7 +31,7 @@
           if (opt.onWait) opt.onWait(Math.ceil(wait / 1000));
           await sleep(wait + 300, opt.signal); continue;
         }
-        const key = ready[this.i++ % ready.length];
+        const key = this.sticky ? ready[0] : ready[this.i++ % ready.length];
         try { return await fn(key.k); }
         catch (e) {
           if (e.name === 'AbortError') throw e;
@@ -161,6 +162,43 @@
     return { title: str(obj.title, 80) || 'فيديو جديد', theme, shots };
   }
 
+  /* ---------- تشكيل النص قبل الصوت (للنطق السليم، خاصة الدارجة) ---------- */
+  const TASHKEEL_GUIDE = {
+    alg: 'الدارجة الجزائرية: شكّل الكلمات كما ينطقها الجزائريون في الكلام اليومي (أمثلة: واش = وَاشْ، بزّاف = بَزَّافْ، كيفاش = كِيفَاشْ، علاش = عْلَاشْ، تاع = تَاعْ، دروك = دْرُوكْ، راهو = رَاهُو)، وأسكِن الحروف التي تُسكَّن في الدارجة، ولا تُعرِب أواخر الكلمات إعراب الفصحى ولا تضع تنويناً.',
+    egy: 'اللهجة المصرية: شكّل الكلمات كما تُنطق في الكلام المصري اليومي (أمثلة: عشان = عَشَانْ، دلوقتي = دِلْوَقْتِي، بيشتغل = بِيِشْتَغَلْ)، ولا تُعرِب أواخر الكلمات إعراب الفصحى ولا تضع تنويناً.',
+    gulf: 'اللهجة الخليجية: شكّل الكلمات كما تُنطق في الكلام الخليجي اليومي، ولا تُعرِب أواخر الكلمات إعراب الفصحى ولا تضع تنويناً.',
+    msa: 'الفصحى: شكّل تشكيلاً كاملاً سليماً، مع تسكين آخر كلمة في كل جملة (الوقف).'
+  };
+  const strip = (s) => String(s).replace(/[\u064B-\u065F\u0670\u0640]/g, '').replace(/[^\u0621-\u064A\u066E-\u06D3a-zA-Z0-9]/g, '');
+  async function diacritize(texts, dialect, model, pool, opt) {
+    opt = opt || {};
+    const system = 'أنت مدقّق نطق عربي. تتلقى مصفوفة JSON من النصوص (تعليق صوتي أو حوار) وتُعيد مصفوفة JSON من السلاسل فقط، بنفس العدد والترتيب، وفي كل سلسلة نفس النص مشكولاً بالحركات ليُنطق نطقاً صحيحاً.\n' +
+      'قواعد صارمة: لا تغيّر أي حرف ولا تُضف كلمة ولا تحذف ولا تعيد ترتيب الكلمات؛ أبقِ علامات الترقيم كما هي؛ الأرقام والكلمات اللاتينية تُترك كما هي.\n' + (TASHKEEL_GUIDE[dialect] || TASHKEEL_GUIDE.msa);
+    const models = Array.from(new Set([model, 'gemini-3.8-flash-lite', 'gemini-3.8-flash'].filter(Boolean)));
+    let lastErr;
+    for (const m of models) {
+      try {
+        const json = await pool.run(m, (key) => post(m, {
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: 'user', parts: [{ text: JSON.stringify(texts) }] }],
+          generationConfig: { responseMimeType: 'application/json', temperature: 0.2, maxOutputTokens: 8192 }
+        }, key, opt.signal), opt);
+        const parts = json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts;
+        let raw = (parts ? parts.map((p) => p.text || '').join('') : '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+        const arr = JSON.parse(raw);
+        if (!Array.isArray(arr) || arr.length !== texts.length) throw new Error('عدد النصوص المُشكَّلة لا يطابق الأصل.');
+        let bad = 0;
+        const out = arr.map((t, i) => { if (typeof t === 'string' && strip(t) === strip(texts[i])) return t.trim(); bad++; return texts[i]; });
+        return { texts: out, bad };
+      } catch (e) {
+        if (e.name === 'AbortError') throw e; lastErr = e;
+        if (e.allZero || e.notFound || e instanceof SyntaxError || /لا يطابق/.test(e.message)) continue;
+        throw e;
+      }
+    }
+    throw lastErr || new Error('تعذّر التشكيل.');
+  }
+
   /* ---------- الاستدعاءات ---------- */
   async function generateScript(params, pool, opt) {
     opt = opt || {};
@@ -288,5 +326,5 @@
     ]
   };
 
-  global.Gemini = { KeyPool, QuotaError, DIALECTS, KINDS, SEEDS, VOICES: ['Kore', 'Puck', 'Charon', 'Zephyr', 'Fenrir', 'Leda', 'Orus', 'Aoede', 'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar', 'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi', 'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat'], normalize, generateScript, research, tts, testKey, listModels, classifyModels, decodeAudio, DEMO };
+  global.Gemini = { KeyPool, QuotaError, DIALECTS, KINDS, SEEDS, VOICES: ['Kore', 'Puck', 'Charon', 'Zephyr', 'Fenrir', 'Leda', 'Orus', 'Aoede', 'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar', 'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi', 'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat'], normalize, generateScript, research, diacritize, tts, testKey, listModels, classifyModels, decodeAudio, DEMO };
 })(typeof window !== 'undefined' ? window : globalThis);

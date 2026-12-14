@@ -1,5 +1,5 @@
 /* sw.js — network-first لنفس الأصل، وكاش للخطوط. ارفع الرقم عند كل تحديث (app.js و index.html أيضاً) */
-const VER = 'vf-v1.1.0';
+const VER = 'vf-v1.2.0';
 const SHELL = ['./', 'index.html', 'style.css', 'stage.js', 'audio.js', 'db.js', 'gemini.js', 'recorder.js', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(VER).then((c) => c.addAll(SHELL).catch(() => {})).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== VER && k !== 'fonts-v1').map((k) => caches.delete(k)))).then(() => self.clients.claim())); });

@@ -1,7 +1,7 @@
 /* app.js — الواجهة وتنسيق خط الإنتاج: (بحث) ← سيناريو ← صوت ← رسم وتسجيل ← حفظ */
 (function () {
   'use strict';
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   const $ = (id) => document.getElementById(id);
   const S = Settings.load();
   const save = () => Settings.save(S);
@@ -45,9 +45,9 @@
   updateHint();
 
   /* ---------- الخطوات ---------- */
-  const STEPS = [['research', 'بحث'], ['script', 'سيناريو'], ['voice', 'صوت'], ['render', 'رسم'], ['save', 'حفظ']];
-  function initSteps(useSearch) {
-    $('steps').innerHTML = STEPS.map(([k, l]) => `<li data-s="${k}" class="${k === 'research' && !useSearch ? 'hidden' : ''}">${l}</li>`).join('');
+  const STEPS = [['research', 'بحث'], ['script', 'سيناريو'], ['tashkeel', 'تشكيل'], ['voice', 'صوت'], ['render', 'رسم'], ['save', 'حفظ']];
+  function initSteps(useSearch, useTash) {
+    $('steps').innerHTML = STEPS.map(([k, l]) => `<li data-s="${k}" class="${(k === 'research' && !useSearch) || (k === 'tashkeel' && !useTash) ? 'hidden' : ''}">${l}</li>`).join('');
   }
   function step(k, state) {
     const li = $('steps').querySelector(`[data-s="${k}"]`); if (!li) return;
@@ -90,19 +90,32 @@
   }
 
   /* ---------- الصوت ---------- */
+  /* عدة شخصيات: لكل شخصية مفتاحها وتعمل الشخصيات بالتوازي (يُتجاوز إعداد الطلبات المتوازية).
+     شخصية واحدة: يُطبَّق إعداد عدد الطلبات المتوازية مع تدوير المفاتيح. */
   async function makeVoices(script, demo, signal, poolA) {
-    const audios = new Array(script.shots.length), SPK = Stage.SPEAKERS;
-    let done = 0, next = 0;
-    const worker = async () => {
-      while (next < script.shots.length) {
-        const i = next++, sh = script.shots[i];
-        if (demo) { audios[i] = Sound.demoVoice(sh.text, Math.max(0, SPK.indexOf(sh.speaker))); await sleep(30); }
-        else {
-          audios[i] = await Gemini.tts({ text: sh.text, voice: S.voices[sh.speaker] || 'Kore', style: S.ttsStyle || 'lively, friendly, natural pace', model: S.ttsModel }, poolA, { signal, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية'), onLog: log });
-        }
-        done++; progress(done / script.shots.length); status('الصوت ' + done + ' / ' + script.shots.length);
-      }
+    const audios = new Array(script.shots.length), SPK = Stage.SPEAKERS, total = script.shots.length;
+    let done = 0;
+    const onDone = () => { done++; progress(done / total); status('الصوت ' + done + ' / ' + total); };
+    const one = async (i, pool) => {
+      const sh = script.shots[i];
+      if (demo) { audios[i] = Sound.demoVoice(sh.text, Math.max(0, SPK.indexOf(sh.speaker))); await sleep(30); }
+      else audios[i] = await Gemini.tts({ text: sh.tts || sh.text, voice: S.voices[sh.speaker] || 'Kore', style: S.ttsStyle || 'lively, friendly, natural pace', model: S.ttsModel }, pool, { signal, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية'), onLog: log });
+      onDone();
     };
+    const speakers = Array.from(new Set(script.shots.map((s) => s.speaker)));
+    if (!demo && speakers.length > 1) {
+      const keys = poolA.keys.map((k) => k.k);
+      log('عدة شخصيات (' + speakers.length + '): لكل شخصية مفتاح ويعملون بالتوازي، ويُتجاهل إعداد الطلبات المتوازية.');
+      await Promise.all(speakers.map((sp, n) => {
+        const mine = keys[n % keys.length], pool = new Gemini.KeyPool([mine].concat(keys.filter((k) => k !== mine)).join('\n'), true);
+        log('الشخصية «' + sp + '» ← المفتاح ' + (n % keys.length + 1) + ' من ' + keys.length);
+        const idx = script.shots.map((s, i) => (s.speaker === sp ? i : -1)).filter((i) => i >= 0);
+        return (async () => { for (const i of idx) await one(i, pool); })();
+      }));
+      return audios;
+    }
+    let next = 0;
+    const worker = async () => { while (next < total) await one(next++, poolA); };
     await Promise.all(Array.from({ length: demo ? 1 : Math.max(1, Math.min(4, +S.workers || 2)) }, worker));
     return audios;
   }
@@ -127,7 +140,8 @@
     $('result').classList.add('hidden'); $('review-card').classList.add('hidden'); $('work').classList.remove('hidden'); $('log').textContent = '';
     setBusy(true); progress(0); $('recNote').classList.add('hidden'); $('stageWrap').classList.add('hidden');
     const demo = !!opt.demo, useSearch = !demo && S.search && !opt.script;
-    initSteps(useSearch);
+    const useTash = !demo && !!S.tashkeel && !opt.audios;
+    initSteps(useSearch, useTash);
     $('work').scrollIntoView({ behavior: 'smooth', block: 'start' });
     try {
       const poolT = new Gemini.KeyPool(S.keys), poolA = new Gemini.KeyPool(S.audioKeys || S.keys), sig = abort.signal;
@@ -143,6 +157,15 @@
         }
         step('script', 'done'); log('العنوان: ' + script.title);
         if (S.review && !demo) { status('بانتظار مراجعتك للسيناريو…'); script = await reviewScript(script); }
+      }
+      if (useTash) {
+        step('tashkeel', 'on'); status('أشكّل النص لنطق سليم (' + Gemini.DIALECTS[(params && params.dialect) || S.dialect].label + ')…'); progress(0.3);
+        try {
+          const r = await Gemini.diacritize(script.shots.map((s) => s.text), (params && params.dialect) || S.dialect, S.tashkeelModel || S.textModel, poolT, { signal: sig, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية') });
+          r.texts.forEach((t, i) => { script.shots[i].tts = t; });
+          log('تم التشكيل' + (r.bad ? ' (تُرك ' + r.bad + ' نص بلا تشكيل لعدم مطابقته الأصل)' : ''));
+        } catch (e) { if (e.name === 'AbortError') throw e; log('تعذّر التشكيل، سيُنطق النص كما هو: ' + e.message); toast('تعذّر تشكيل النص، سيُنطق كما هو'); }
+        step('tashkeel', 'done'); progress(1);
       }
       let audios = opt.audios;
       if (!audios) {
@@ -247,10 +270,12 @@
       <div class="set-sec"><h2>النماذج</h2>
         <div class="row"><button class="ghost sm" id="s_fetch" type="button">⟳ جلب النماذج المتاحة</button><span class="hint" id="s_fetchOut"></span></div>
         <div class="kv"><label class="lbl" for="s_tm">نموذج التحليل (السيناريو والبحث)</label><select id="s_tm" dir="ltr"></select><div class="h">نماذج Gemini النصية فقط.</div></div>
-        <div class="kv"><label class="lbl" for="s_vm">نموذج الصوت</label><select id="s_vm" dir="ltr"></select><div class="h">نماذج تحويل النص إلى صوت (TTS) فقط.</div></div></div>
+        <div class="kv"><label class="lbl" for="s_vm">نموذج الصوت</label><select id="s_vm" dir="ltr"></select><div class="h">نماذج تحويل النص إلى صوت (TTS) فقط.</div></div>
+        <label class="sw" style="margin-top:10px"><input type="checkbox" id="s_tash"><i></i><span>تشكيل النص قبل الصوت (نطق أسلم)</span></label>
+        <div class="kv"><label class="lbl" for="s_km">نموذج التشكيل</label><select id="s_km" dir="ltr"></select><div class="h">مهمة بسيطة: يكتب التعليق أو الحوار مشكولاً بحسب اللهجة قبل إرساله للصوت. يُستعمل للنطق فقط، أما الترجمة المعروضة فتبقى بلا تشكيل.</div></div></div>
       <div class="set-sec"><h2>متقدّم</h2>
         <div class="grid2">
-          <label class="field"><span>طلبات صوت متوازية</span><select id="s_w"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+          <label class="field"><span>طلبات صوت متوازية (لشخصية واحدة)</span><select id="s_w"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
           <label class="field"><span>لون شريط التقدّم</span><input type="text" id="s_bar" dir="ltr"></label>
         </div>
         <div class="row" style="margin-top:12px"><button class="danger sm" id="s_reset" type="button">إعادة الإعدادات الافتراضية</button></div></div>`;
@@ -271,6 +296,9 @@
       el.value = cur;
     };
     fillModels('s_tm', S.modelsText || [], S.textModel); fillModels('s_vm', S.modelsTts || [], S.ttsModel);
+    fillModels('s_km', S.modelsText || [], S.tashkeelModel);
+    $('s_km').addEventListener('change', () => { S.tashkeelModel = $('s_km').value; save(); });
+    $('s_tash').checked = !!S.tashkeel; $('s_tash').addEventListener('change', () => { S.tashkeel = $('s_tash').checked; save(); });
     $('s_tm').addEventListener('change', () => { S.textModel = $('s_tm').value; save(); });
     $('s_vm').addEventListener('change', () => { S.ttsModel = $('s_vm').value; save(); });
     if (S.modelsAt) $('s_fetchOut').textContent = (S.modelsText || []).length + ' نموذج تحليل، ' + (S.modelsTts || []).length + ' نموذج صوت (آخر جلب: ' + new Date(S.modelsAt).toLocaleDateString('ar-DZ-u-nu-latn') + ')';
@@ -285,7 +313,8 @@
         S.modelsText = res.text; S.modelsTts = res.tts; S.modelsAt = Date.now();
         if (res.text.length && !res.text.includes(S.textModel)) S.textModel = res.text.find((m) => /flash/.test(m) && !/lite/.test(m)) || res.text[0];
         if (res.tts.length && !res.tts.includes(S.ttsModel)) S.ttsModel = res.tts.find((m) => /flash/.test(m) && !/lite/.test(m)) || res.tts[0];
-        save(); fillModels('s_tm', S.modelsText, S.textModel); fillModels('s_vm', S.modelsTts, S.ttsModel);
+        if (res.text.length && !res.text.includes(S.tashkeelModel)) S.tashkeelModel = res.text.find((m) => /lite/.test(m)) || S.textModel;
+        save(); fillModels('s_tm', S.modelsText, S.textModel); fillModels('s_vm', S.modelsTts, S.ttsModel); fillModels('s_km', S.modelsText, S.tashkeelModel);
         out.textContent = '✅ ' + res.text.length + ' نموذج تحليل، ' + res.tts.length + ' نموذج صوت';
         if (!res.tts.length) out.textContent += ' (لا نماذج صوت متاحة لهذا المفتاح)';
       } catch (e) { out.textContent = '❌ ' + e.message; }

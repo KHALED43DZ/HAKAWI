@@ -29,7 +29,8 @@
     dialect: 'egy', kind: 'didyouknow', duration: 30, orient: 'port', quality: 720, theme: 'auto',
     badge: 'هل تعلم؟', font: 'Cairo', subStyle: 'plain', subScale: 1, subY: 0.826, indic: true,
     music: true, sfx: true, workers: 2, barColor: '#f6c21c', review: true, search: false,
-    modelsText: [], modelsTts: [], modelsAt: 0
+    modelsText: [], modelsTts: [], modelsAt: 0,
+    tashkeel: true, tashkeelModel: 'gemini-3.8-flash-lite'
   };
   const Settings = {
     load() { try { const s = JSON.parse(localStorage.getItem(KEY) || '{}'); return Object.assign({}, DEFAULTS, s, { voices: Object.assign({}, DEFAULTS.voices, s.voices || {}) }); } catch (_) { return Object.assign({}, DEFAULTS); } },
