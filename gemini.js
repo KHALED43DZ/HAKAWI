@@ -245,6 +245,33 @@
     throw lastErr || new Error('تعذّر توليد الصوت.');
   }
 
+  /* جلب النماذج المتاحة للمفتاح وتصنيفها: نماذج تحليل (gemini نصية فقط) ونماذج صوت (TTS فقط) */
+  async function listModels(key, signal) {
+    const all = []; let token = '';
+    for (let page = 0; page < 8; page++) {
+      let r;
+      try { r = await fetch(API + 'models?pageSize=1000&key=' + encodeURIComponent(key) + (token ? '&pageToken=' + encodeURIComponent(token) : ''), { signal }); }
+      catch (e) { if (e.name === 'AbortError') throw e; throw new Error('تعذّر الاتصال بالشبكة.'); }
+      let j = {}; try { j = await r.json(); } catch (_) {}
+      if (!r.ok) throw new Error((j.error && j.error.message) || ('HTTP ' + r.status));
+      all.push(...(j.models || [])); token = j.nextPageToken || ''; if (!token) break;
+    }
+    return classifyModels(all);
+  }
+  function classifyModels(list) {
+    const text = [], tts = [];
+    for (const m of list) {
+      const id = String(m.name || '').replace(/^models\//, '');
+      if (!(m.supportedGenerationMethods || []).includes('generateContent')) continue;
+      if (/tts/i.test(id)) { tts.push(id); continue; }
+      if (!/^gemini/i.test(id)) continue;
+      if (/image|embedding|live|audio|robotics|computer-use|aqa|veo|imagen|learnlm|vision/i.test(id)) continue;
+      text.push(id);
+    }
+    const rank = (a, b) => (a.startsWith(b) ? 1 : b.startsWith(a) ? -1 : b.localeCompare(a, 'en', { numeric: true }));
+    return { text: Array.from(new Set(text)).sort(rank), tts: Array.from(new Set(tts)).sort(rank) };
+  }
+
   async function testKey(key, model) {
     try { await post(model || 'gemini-3.8-flash', { contents: [{ role: 'user', parts: [{ text: 'قل: تمام' }] }], generationConfig: { maxOutputTokens: 8 } }, key); return { ok: true }; }
     catch (e) { if (e instanceof QuotaError) return { ok: !e.zero, msg: e.zero ? 'الحصة المجانية لهذا النموذج صفر' : 'المفتاح صالح (الحصة مؤقتاً ممتلئة)' }; return { ok: false, msg: e.message }; }
@@ -261,5 +288,5 @@
     ]
   };
 
-  global.Gemini = { KeyPool, QuotaError, DIALECTS, KINDS, SEEDS, VOICES: ['Kore', 'Puck', 'Charon', 'Zephyr', 'Fenrir', 'Leda', 'Orus', 'Aoede', 'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar', 'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi', 'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat'], normalize, generateScript, research, tts, testKey, decodeAudio, DEMO };
+  global.Gemini = { KeyPool, QuotaError, DIALECTS, KINDS, SEEDS, VOICES: ['Kore', 'Puck', 'Charon', 'Zephyr', 'Fenrir', 'Leda', 'Orus', 'Aoede', 'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar', 'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi', 'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat'], normalize, generateScript, research, tts, testKey, listModels, classifyModels, decodeAudio, DEMO };
 })(typeof window !== 'undefined' ? window : globalThis);

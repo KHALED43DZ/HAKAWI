@@ -28,7 +28,8 @@
     voices: { narrator: 'Kore', kid: 'Puck', elder: 'Charon' }, ttsStyle: '',
     dialect: 'egy', kind: 'didyouknow', duration: 30, orient: 'port', quality: 720, theme: 'auto',
     badge: 'هل تعلم؟', font: 'Cairo', subStyle: 'plain', subScale: 1, subY: 0.826, indic: true,
-    music: true, sfx: true, workers: 2, barColor: '#f6c21c', review: true, search: false
+    music: true, sfx: true, workers: 2, barColor: '#f6c21c', review: true, search: false,
+    modelsText: [], modelsTts: [], modelsAt: 0
   };
   const Settings = {
     load() { try { const s = JSON.parse(localStorage.getItem(KEY) || '{}'); return Object.assign({}, DEFAULTS, s, { voices: Object.assign({}, DEFAULTS.voices, s.voices || {}) }); } catch (_) { return Object.assign({}, DEFAULTS); } },

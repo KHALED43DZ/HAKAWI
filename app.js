@@ -1,7 +1,7 @@
 /* app.js — الواجهة وتنسيق خط الإنتاج: (بحث) ← سيناريو ← صوت ← رسم وتسجيل ← حفظ */
 (function () {
   'use strict';
-  const VERSION = '1.0.0';
+  const VERSION = '1.1.0';
   const $ = (id) => document.getElementById(id);
   const S = Settings.load();
   const save = () => Settings.save(S);
@@ -244,10 +244,12 @@
         <div class="kv"><label class="lbl" for="s_scale">حجم الترجمة</label><div class="range"><input type="range" id="s_scale" min="0.7" max="1.4" step="0.05"><b id="s_scaleV"></b></div></div>
         <div class="kv"><label class="lbl" for="s_y">موضع الترجمة السفلية</label><div class="range"><input type="range" id="s_y" min="0.62" max="0.94" step="0.01"><b id="s_yV"></b></div></div>
         <label class="sw"><input type="checkbox" id="s_indic"><i></i><span>أرقام هندية (٢٠) في العناوين</span></label></div>
+      <div class="set-sec"><h2>النماذج</h2>
+        <div class="row"><button class="ghost sm" id="s_fetch" type="button">⟳ جلب النماذج المتاحة</button><span class="hint" id="s_fetchOut"></span></div>
+        <div class="kv"><label class="lbl" for="s_tm">نموذج التحليل (السيناريو والبحث)</label><select id="s_tm" dir="ltr"></select><div class="h">نماذج Gemini النصية فقط.</div></div>
+        <div class="kv"><label class="lbl" for="s_vm">نموذج الصوت</label><select id="s_vm" dir="ltr"></select><div class="h">نماذج تحويل النص إلى صوت (TTS) فقط.</div></div></div>
       <div class="set-sec"><h2>متقدّم</h2>
         <div class="grid2">
-          <label class="field"><span>نموذج النص</span><input type="text" id="s_tm" dir="ltr"></label>
-          <label class="field"><span>نموذج الصوت</span><input type="text" id="s_vm" dir="ltr"></label>
           <label class="field"><span>طلبات صوت متوازية</span><select id="s_w"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
           <label class="field"><span>لون شريط التقدّم</span><input type="text" id="s_bar" dir="ltr"></label>
         </div>
@@ -263,8 +265,32 @@
     bind('s_scale', (e) => { S.subScale = +e.value; $('s_scaleV').textContent = '×' + e.value; }, (e) => { e.value = S.subScale; $('s_scaleV').textContent = '×' + S.subScale; });
     bind('s_y', (e) => { S.subY = +e.value; $('s_yV').textContent = Math.round(e.value * 100) + '%'; }, (e) => { e.value = S.subY; $('s_yV').textContent = Math.round(S.subY * 100) + '%'; });
     bind('s_indic', (e) => { S.indic = e.checked; }, (e) => { e.checked = !!S.indic; });
-    bind('s_tm', (e) => { S.textModel = e.value.trim(); }, (e) => { e.value = S.textModel; });
-    bind('s_vm', (e) => { S.ttsModel = e.value.trim(); }, (e) => { e.value = S.ttsModel; });
+    const fillModels = (id, list, cur) => {
+      const el = $(id), items = list.slice(); if (cur && !items.includes(cur)) items.unshift(cur);
+      el.innerHTML = items.map((m) => `<option value="${esc(m)}"${m === cur ? ' selected' : ''}>${esc(m)}${list.includes(m) ? '' : ' (الحالي، غير مجلوب)'}</option>`).join('');
+      el.value = cur;
+    };
+    fillModels('s_tm', S.modelsText || [], S.textModel); fillModels('s_vm', S.modelsTts || [], S.ttsModel);
+    $('s_tm').addEventListener('change', () => { S.textModel = $('s_tm').value; save(); });
+    $('s_vm').addEventListener('change', () => { S.ttsModel = $('s_vm').value; save(); });
+    if (S.modelsAt) $('s_fetchOut').textContent = (S.modelsText || []).length + ' نموذج تحليل، ' + (S.modelsTts || []).length + ' نموذج صوت (آخر جلب: ' + new Date(S.modelsAt).toLocaleDateString('ar-DZ-u-nu-latn') + ')';
+    $('s_fetch').addEventListener('click', async () => {
+      const out = $('s_fetchOut'), keys = new Gemini.KeyPool(S.keys + '\n' + S.audioKeys).keys.map((k) => k.k);
+      if (!keys.length) { out.textContent = 'أدخل مفتاحاً أولاً'; return; }
+      out.textContent = 'أجلب القائمة…'; $('s_fetch').disabled = true;
+      try {
+        let res = null, err = null;
+        for (const k of keys) { try { res = await Gemini.listModels(k); break; } catch (e) { err = e; } }
+        if (!res) throw err || new Error('تعذّر الجلب');
+        S.modelsText = res.text; S.modelsTts = res.tts; S.modelsAt = Date.now();
+        if (res.text.length && !res.text.includes(S.textModel)) S.textModel = res.text.find((m) => /flash/.test(m) && !/lite/.test(m)) || res.text[0];
+        if (res.tts.length && !res.tts.includes(S.ttsModel)) S.ttsModel = res.tts.find((m) => /flash/.test(m) && !/lite/.test(m)) || res.tts[0];
+        save(); fillModels('s_tm', S.modelsText, S.textModel); fillModels('s_vm', S.modelsTts, S.ttsModel);
+        out.textContent = '✅ ' + res.text.length + ' نموذج تحليل، ' + res.tts.length + ' نموذج صوت';
+        if (!res.tts.length) out.textContent += ' (لا نماذج صوت متاحة لهذا المفتاح)';
+      } catch (e) { out.textContent = '❌ ' + e.message; }
+      $('s_fetch').disabled = false;
+    });
     bind('s_w', (e) => { S.workers = +e.value; }, (e) => { e.value = String(S.workers); });
     bind('s_bar', (e) => { S.barColor = /^#[0-9a-f]{3,8}$/i.test(e.value.trim()) ? e.value.trim() : Settings.DEFAULTS.barColor; }, (e) => { e.value = S.barColor; });
     $('s_test').addEventListener('click', async () => {
