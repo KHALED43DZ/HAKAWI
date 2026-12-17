@@ -1,7 +1,7 @@
 /* app.js — الواجهة وتنسيق خط الإنتاج: (بحث) ← سيناريو ← صوت ← رسم وتسجيل ← حفظ */
 (function () {
   'use strict';
-  const VERSION = '1.3.0';
+  const VERSION = '1.4.0';
   const $ = (id) => document.getElementById(id);
   const S = Settings.load();
   const save = () => Settings.save(S);
@@ -45,9 +45,9 @@
   updateHint();
 
   /* ---------- الخطوات ---------- */
-  const STEPS = [['research', 'بحث'], ['script', 'سيناريو'], ['assets', 'أصول'], ['tashkeel', 'تشكيل'], ['voice', 'صوت'], ['render', 'رسم'], ['save', 'حفظ']];
-  function initSteps(useSearch, useTash, useAssets) {
-    $('steps').innerHTML = STEPS.map(([k, l]) => `<li data-s="${k}" class="${(k === 'research' && !useSearch) || (k === 'tashkeel' && !useTash) || (k === 'assets' && !useAssets) ? 'hidden' : ''}">${l}</li>`).join('');
+  const STEPS = [['research', 'بحث'], ['script', 'سيناريو'], ['assets', 'أصول'], ['dialect', 'لهجة'], ['tashkeel', 'تشكيل'], ['voice', 'صوت'], ['render', 'رسم'], ['save', 'حفظ']];
+  function initSteps(useSearch, useTash, useAssets, useDialect) {
+    $('steps').innerHTML = STEPS.map(([k, l]) => `<li data-s="${k}" class="${(k === 'research' && !useSearch) || (k === 'tashkeel' && !useTash) || (k === 'assets' && !useAssets) || (k === 'dialect' && !useDialect) ? 'hidden' : ''}">${l}</li>`).join('');
   }
   function step(k, state) {
     const li = $('steps').querySelector(`[data-s="${k}"]`); if (!li) return;
@@ -57,7 +57,7 @@
   const status = (t) => { $('status').textContent = t; log(t); };
 
   /* ---------- مراجعة السيناريو ---------- */
-  function reviewScript(script) {
+  function reviewScript(script, dialect) {
     return new Promise((resolve, reject) => {
       const card = $('review-card'); card.classList.remove('hidden');
       const colorOpts = Object.keys(Stage.COLORS).map((c) => `<option value="${c}">${{ white: 'أبيض', yellow: 'أصفر', orange: 'برتقالي', red: 'أحمر', green: 'أخضر', blue: 'أزرق', pink: 'وردي' }[c]}</option>`).join('');
@@ -67,21 +67,27 @@
       script.shots.forEach((sh, i) => {
         const d = document.createElement('div'); d.className = 'shot';
         d.innerHTML = `<div class="hd"><span>لقطة ${i + 1}</span><button type="button" class="danger sm" data-del="${i}">حذف</button></div>
-          <textarea rows="2" data-t="${i}" aria-label="التعليق الصوتي">${esc(sh.text)}</textarea>
+          <textarea rows="2" data-t="${i}" aria-label="التعليق الصوتي">${esc(sh.text)}</textarea><div class="warn hidden" data-w="${i}"></div>
           ${(sh.headline || []).map((h, k) => `<div class="hl"><input type="text" data-h="${i}.${k}" value="${esc(h.t)}" aria-label="سطر عنوان"><select data-c="${i}.${k}">${colorOpts}</select></div>`).join('')}`;
         box.appendChild(d);
         (sh.headline || []).forEach((h, k) => { d.querySelector(`[data-c="${i}.${k}"]`).value = h.c; });
       });
+      const warn = () => {
+        const bad = new Map(Dialect.lint(script, dialect).map((f) => [f.i, f.bad]));
+        box.querySelectorAll('[data-w]').forEach((el) => { const b = bad.get(+el.dataset.w); el.classList.toggle('hidden', !b); el.textContent = b ? '⚠ كلمات من غير اللهجة المختارة: ' + b.join('، ') + ' (سأوحّدها تلقائياً)' : ''; });
+      };
+      warn();
       box.addEventListener('input', (e) => {
         const t = e.target;
-        if (t.dataset.t !== undefined) script.shots[+t.dataset.t].text = t.value;
+        if (t.dataset.t !== undefined) { script.shots[+t.dataset.t].text = t.value; }
         if (t.dataset.h) { const [i, k] = t.dataset.h.split('.').map(Number); script.shots[i].headline[k].t = t.value; }
         if (t.dataset.c) { const [i, k] = t.dataset.c.split('.').map(Number); script.shots[i].headline[k].c = t.value; }
+        warn();
       });
       box.addEventListener('click', (e) => {
         const b = e.target.closest('[data-del]'); if (!b) return;
         if (script.shots.length <= 3) return toast('يلزم 3 لقطات على الأقل');
-        script.shots.splice(+b.dataset.del, 1); card.classList.add('hidden'); reviewScript(script).then(resolve, reject);
+        script.shots.splice(+b.dataset.del, 1); card.classList.add('hidden'); reviewScript(script, dialect).then(resolve, reject);
       });
       card.querySelector('#rvGo').onclick = () => { script.shots.forEach((s) => { s.text = s.text.trim(); s.headline = (s.headline || []).filter((h) => h.t.trim()); }); card.classList.add('hidden'); resolve(script); };
       card.querySelector('#rvCancel').onclick = () => { card.classList.add('hidden'); reject(new DOMException('أُلغي', 'AbortError')); };
@@ -92,32 +98,57 @@
   /* ---------- الصوت ---------- */
   /* عدة شخصيات: لكل شخصية مفتاحها وتعمل الشخصيات بالتوازي (يُتجاوز إعداد الطلبات المتوازية).
      شخصية واحدة: يُطبَّق إعداد عدد الطلبات المتوازية مع تدوير المفاتيح. */
+  /* قاعدة الاتساق: نموذج صوت واحد وصيغة طلب واحدة ونمط واحد للفيديو كله.
+     أول لقطة تُحدِّد الصيغة الصالحة، وإن تعذّر النموذج أثناء العمل تُرمى كل الأصوات وتُعاد كلها بالنموذج التالي (لا خلط). */
   async function makeVoices(script, demo, signal, poolA) {
-    const audios = new Array(script.shots.length), SPK = Stage.SPEAKERS, total = script.shots.length;
-    let done = 0;
-    const onDone = () => { done++; progress(done / total); status('الصوت ' + done + ' / ' + total); };
-    const one = async (i, pool) => {
-      const sh = script.shots[i];
-      if (demo) { audios[i] = Sound.demoVoice(sh.text, Math.max(0, SPK.indexOf(sh.speaker))); await sleep(30); }
-      else audios[i] = await Gemini.tts({ text: sh.tts || sh.text, voice: S.voices[sh.speaker] || 'Kore', style: S.ttsStyle || 'lively, friendly, natural pace', model: S.ttsModel }, pool, { signal, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية'), onLog: log });
-      onDone();
-    };
-    const speakers = Array.from(new Set(script.shots.map((s) => s.speaker)));
-    if (!demo && speakers.length > 1) {
-      const keys = poolA.keys.map((k) => k.k);
-      log('عدة شخصيات (' + speakers.length + '): لكل شخصية مفتاح ويعملون بالتوازي، ويُتجاهل إعداد الطلبات المتوازية.');
-      await Promise.all(speakers.map((sp, n) => {
-        const mine = keys[n % keys.length], pool = new Gemini.KeyPool([mine].concat(keys.filter((k) => k !== mine)).join('\n'), true);
-        log('الشخصية «' + sp + '» ← المفتاح ' + (n % keys.length + 1) + ' من ' + keys.length);
-        const idx = script.shots.map((s, i) => (s.speaker === sp ? i : -1)).filter((i) => i >= 0);
-        return (async () => { for (const i of idx) await one(i, pool); })();
-      }));
-      return audios;
+    const SPK = Stage.SPEAKERS, total = script.shots.length;
+    if (demo) {
+      const out = [];
+      for (let i = 0; i < total; i++) { const sh = script.shots[i]; out[i] = Sound.demoVoice(sh.text, Math.max(0, SPK.indexOf(sh.speaker))); progress((i + 1) / total); await sleep(30); }
+      return out;
     }
-    let next = 0;
-    const worker = async () => { while (next < total) await one(next++, poolA); };
-    await Promise.all(Array.from({ length: demo ? 1 : Math.max(1, Math.min(4, +S.workers || 2)) }, worker));
-    return audios;
+    const cands = Array.from(new Set([S.ttsModel].concat((S.modelsTts || []).filter((m) => /flash/.test(m)), ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts', 'gemini-2.5-flash-preview-tts']).filter(Boolean))).slice(0, 4);
+    const style = S.ttsStyle || 'lively, friendly, natural pace';
+    let lastErr;
+    for (let c = 0; c < cands.length; c++) {
+      const model = cands[c], ac = new AbortController(), onAbort = () => ac.abort();
+      signal.addEventListener('abort', onAbort, { once: true });
+      const audios = new Array(total); let done = 0;
+      const onDone = () => { done++; progress(done / total); status('الصوت ' + done + ' / ' + total + ' — ' + model); };
+      try {
+        status('أحدّد صيغة النموذج ' + model + '…');
+        const mk = (sh, shape) => ({ text: sh.tts || sh.text, voice: S.voices[sh.speaker] || 'Kore', style, model, shape });
+        const lock = await Gemini.ttsLock(mk(script.shots[0]), poolA, { signal: ac.signal, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية'), onLog: log });
+        const shape = lock.shape; audios[0] = lock.audio; onDone();
+        log('نموذج الصوت المقفل لهذا الفيديو: ' + model + ' (صيغة ' + shape + ') — لن يُبدَّل أثناء الإنتاج.');
+        const one = async (i, pool) => { audios[i] = await Gemini.tts(mk(script.shots[i], shape), pool, { signal: ac.signal, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية'), onLog: log }); onDone(); };
+        const speakers = Array.from(new Set(script.shots.map((s) => s.speaker)));
+        if (speakers.length > 1) {
+          const keys = poolA.keys.map((k) => k.k);
+          log('عدة شخصيات (' + speakers.length + '): لكل شخصية مفتاح ويعملون بالتوازي، ويُتجاهل إعداد الطلبات المتوازية.');
+          await Promise.all(speakers.map((sp, n) => {
+            const mine = keys[n % keys.length], pool = new Gemini.KeyPool([mine].concat(keys.filter((k) => k !== mine)).join('\n'), true);
+            log('الشخصية «' + sp + '» ← المفتاح ' + (n % keys.length + 1) + ' من ' + keys.length);
+            const idx = script.shots.map((s, i) => (s.speaker === sp && i > 0 ? i : -1)).filter((i) => i >= 0);
+            return (async () => { for (const i of idx) await one(i, pool); })();
+          }));
+        } else {
+          let next = 1;
+          const worker = async () => { while (next < total) await one(next++, poolA); };
+          await Promise.all(Array.from({ length: Math.max(1, Math.min(4, +S.workers || 2)) }, worker));
+        }
+        script.ttsModel = model;
+        return audios;
+      } catch (e) {
+        ac.abort();
+        if (e instanceof Gemini.TtsUnavailable && c < cands.length - 1) {
+          lastErr = e; log(e.message + ' — أُهمل ما وُلِّد وأعيد كل الصوت بنموذج واحد آخر: ' + cands[c + 1]); toast('تعذّر نموذج الصوت، أعيد كل الأصوات بنموذج واحد آخر');
+          continue;
+        }
+        throw e;
+      } finally { signal.removeEventListener('abort', onAbort); }
+    }
+    throw lastErr || new Error('تعذّر توليد الصوت.');
   }
 
   /* ---------- الرسم والتسجيل ---------- */
@@ -133,6 +164,18 @@
   let current = null; // {abort, runner}
   function setBusy(b) { $('go').disabled = b; $('demo').disabled = b; $('cancel').classList.toggle('hidden', !b); }
 
+  /* توحيد اللهجة: كشف محلي ثم إعادة صياغة اللقطات المخلوطة فقط */
+  async function unify(script, dialect, pool, sig) {
+    const flagged = Dialect.lint(script, dialect); if (!flagged.length) { step('dialect', 'done'); return; }
+    step('dialect', 'on'); status('أوحّد اللهجة في ' + flagged.length + ' لقطة…');
+    log('كلمات دخيلة: ' + flagged.map((f) => 'ل' + (f.i + 1) + ': ' + f.bad.join('،')).join(' | '));
+    try {
+      const r = await Gemini.unifyDialect(script, dialect, S.textModel, pool, { signal: sig, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية') });
+      log('وُحِّدت ' + r.fixed + ' لقطة' + (r.left.length ? '، وبقيت ' + r.left.length + ' فيها كلمات مشكوك فيها (قد تكون سليمة)' : ''));
+    } catch (e) { if (e.name === 'AbortError') throw e; log('تعذّر توحيد اللهجة: ' + e.message); toast('تعذّر توحيد اللهجة، راجع النص يدوياً'); }
+    step('dialect', 'done');
+  }
+
   async function produce(opt) {
     // opt: {demo, params, script?, audios?}
     if (current) return;
@@ -142,7 +185,8 @@
     const demo = !!opt.demo, useSearch = !demo && S.search && !opt.script;
     const useTash = !demo && !!S.tashkeel && !opt.audios;
     const useAssets = !!(S.stickers || S.photos);
-    initSteps(useSearch, useTash, useAssets);
+    const useDialect = !demo && !opt.audios;
+    initSteps(useSearch, useTash, useAssets, useDialect);
     $('work').scrollIntoView({ behavior: 'smooth', block: 'start' });
     try {
       const poolT = new Gemini.KeyPool(S.keys), poolA = new Gemini.KeyPool(S.audioKeys || S.keys), sig = abort.signal;
@@ -157,7 +201,9 @@
           script = await Gemini.generateScript(Object.assign({}, params, { research, recent, textModel: S.textModel, stickers: !!S.stickers, photos: !!S.photos }), poolT, { signal: sig, onWait: (s) => status('انتظار الحصة… ' + s + ' ثانية'), onLog: log });
         }
         step('script', 'done'); log('العنوان: ' + script.title);
-        if (S.review && !demo) { status('بانتظار مراجعتك للسيناريو…'); script = await reviewScript(script); }
+        const dia = (params && params.dialect) || S.dialect;
+        if (useDialect) await unify(script, dia, poolT, sig);
+        if (S.review && !demo) { status('بانتظار مراجعتك للسيناريو…'); script = await reviewScript(script, dia); if (useDialect) await unify(script, dia, poolT, sig); }
       }
       if (useTash) {
         step('tashkeel', 'on'); status('أشكّل النص لنطق سليم (' + Gemini.DIALECTS[(params && params.dialect) || S.dialect].label + ')…'); progress(0.3);
@@ -181,6 +227,7 @@
         step('voice', 'on'); status('أولّد الأصوات…'); progress(0);
         audios = await makeVoices(script, demo, sig, poolA); step('voice', 'done');
       } else step('voice', 'done');
+      audios = Sound.levelAudios(audios);
       // الرسم والتسجيل
       const assets = assetsP ? await assetsP : null;
       step('render', 'on'); await ensureFont();

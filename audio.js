@@ -58,5 +58,19 @@
     o.connect(g); g.connect(out); o.start(t); o.stop(t + 0.15);
   }
 
-  global.Sound = { demoVoice, f32ToI16, i16ToF32, scheduleMusic, blip };
+  /* يوحّد علوّ الصوت بين اللقطات (RMS على مقاطع الكلام فقط) مع محدّد ناعم، فلا تبدو لقطة أعلى أو أخفت من غيرها */
+  function levelAudios(audios, target) {
+    target = target || 0.1;
+    return audios.map((au) => {
+      if (!au || !au.pcm || !au.pcm.length) return au;
+      const x = au.pcm; let s = 0, n = 0;
+      for (let i = 0; i < x.length; i++) { const v = Math.abs(x[i]); if (v > 0.015) { s += v * v; n++; } }
+      if (n < 200) return au;
+      const rms = Math.sqrt(s / n), g = Math.max(0.4, Math.min(4, target / rms)), out = new Float32Array(x.length);
+      for (let i = 0; i < x.length; i++) { let y = x[i] * g; const m = Math.abs(y); if (m > 0.85) y = Math.sign(y) * (0.85 + 0.14 * Math.tanh((m - 0.85) / 0.14)); out[i] = y; }
+      return { pcm: out, rate: au.rate };
+    });
+  }
+
+  global.Sound = { demoVoice, f32ToI16, i16ToF32, scheduleMusic, blip, levelAudios };
 })(typeof window !== 'undefined' ? window : globalThis);

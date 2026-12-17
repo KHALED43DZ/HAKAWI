@@ -104,12 +104,18 @@
     '{"title":"عنوان قصير","theme":"night","shots":[{"speaker":"narrator","text":"جملة التعليق الصوتي هنا","headline":[{"t":"كلمتان مفتاحيتان","c":"white"},{"t":"كلمة مهمة","c":"orange","at":4}],"icon":"clock","emoji":"⏰","mood":"happy","fx":"sparkle","char":"right","bg":"night"}]}'
   ].join('\n');
 
+  function dialectRules(d) {
+    const G = global.Dialect && global.Dialect.GLOSS[d];
+    if (d === 'msa') return 'اكتب بالفصحى المبسّطة وحدها في التعليق والعناوين، ولا تُدخل أي كلمة عامية من أي لهجة.';
+    return 'اكتب التعليق والعناوين كلها بهذه اللهجة وحدها من أول كلمة إلى آخر كلمة، ولا تخلطها بلهجة أخرى ولا بالفصحى الرسمية، حتى لو كانت المعلومات المرجعية بالفصحى (أعد صياغتها بلهجتك ولا تنسخ عباراتها). ' + (G ? 'مقابلات للمساعدة: ' + G : '');
+  }
   function promptFor(p) {
     const n = Math.max(4, Math.round((p.duration || 30) / 4.4));
     const lines = [
       'الفكرة: ' + p.idea,
       'نوع المحتوى: ' + KINDS[p.kind || 'didyouknow'].label + ' — ' + KINDS[p.kind || 'didyouknow'].guide,
-      'اللهجة: ' + DIALECTS[p.dialect || 'egy'].guide,
+      'اللهجة (إلزامية وواحدة): ' + DIALECTS[p.dialect || 'egy'].guide,
+      dialectRules(p.dialect || 'egy'),
       'عدد اللقطات: ' + n + ' تقريباً (المدة الكلية نحو ' + (p.duration || 30) + ' ثانية).',
       'اللقطة الأولى خطّاف قوي (سؤال أو مفارقة)، والأخيرة خلاصة قصيرة.'
     ];
@@ -192,9 +198,18 @@
         let raw = (parts ? parts.map((p) => p.text || '').join('') : '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
         const arr = JSON.parse(raw);
         if (!Array.isArray(arr) || arr.length !== texts.length) throw new Error('عدد النصوص المُشكَّلة لا يطابق الأصل.');
-        let bad = 0;
-        const out = arr.map((t, i) => { if (typeof t === 'string' && strip(t) === strip(texts[i])) return t.trim(); bad++; return texts[i]; });
-        return { texts: out, bad };
+        const out = texts.slice(); let todo = texts.map((_, i) => i);
+        const accept = (arr2, idx) => { const left = []; idx.forEach((ti, k) => { const t = arr2[k]; if (typeof t === 'string' && strip(t) === strip(texts[ti])) out[ti] = t.trim(); else left.push(ti); }); return left; };
+        todo = accept(arr, todo);
+        for (let pass = 0; pass < 2 && todo.length; pass++) {
+          try {
+            const j2 = await pool.run(m, (key) => post(m, { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: JSON.stringify(todo.map((i) => texts[i])) }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.1, maxOutputTokens: 8192 } }, key, opt.signal), opt);
+            const p2 = j2.candidates && j2.candidates[0] && j2.candidates[0].content && j2.candidates[0].content.parts;
+            const a2 = JSON.parse((p2 ? p2.map((p) => p.text || '').join('') : '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim());
+            if (Array.isArray(a2) && a2.length === todo.length) todo = accept(a2, todo);
+          } catch (e2) { if (e2.name === 'AbortError') throw e2; break; }
+        }
+        return { texts: out, bad: todo.length };
       } catch (e) {
         if (e.name === 'AbortError') throw e; lastErr = e;
         if (e.allZero || e.notFound || e instanceof SyntaxError || /لا يطابق/.test(e.message)) continue;
@@ -202,6 +217,45 @@
       }
     }
     throw lastErr || new Error('تعذّر التشكيل.');
+  }
+
+  /* ---------- توحيد اللهجة: كشف محلي + إعادة صياغة اللقطات المخلوطة فقط ---------- */
+  async function unifyDialect(script, dialect, model, pool, opt) {
+    opt = opt || {}; const D = global.Dialect;
+    if (!D || !D.GLOSS.hasOwnProperty(dialect)) return { fixed: 0, left: [] };
+    const label = DIALECTS[dialect].label;
+    const system = 'أنت مدقّق لهجة عربي. تتلقى مصفوفة JSON من لقطات فيها كلمات من غير اللهجة المطلوبة. أعد صياغة كل لقطة ' + (dialect === 'msa' ? 'بالفصحى المبسّطة' : 'بلهجة واحدة هي: ' + label) + ' فقط، مع الإبقاء على المعنى والطول التقريبي وعدد أسطر العناوين.\n' +
+      'لا تُبقِ أي كلمة من لهجة أخرى ولا من الفصحى الرسمية الثقيلة. ' + (D.GLOSS[dialect] ? 'مقابلات: ' + D.GLOSS[dialect] + '\n' : '') +
+      'الإدخال: [{"i":رقم,"text":"...","headline":["سطر",...],"bad":["كلمات مشكوك فيها"]}]. الإخراج: مصفوفة JSON بنفس الشكل بلا حقل bad: [{"i":رقم,"text":"...","headline":["..."]}]. التعليق جمل قصيرة بلا رموز، وكل سطر عنوان من كلمتين إلى أربع كلمات.';
+    const models = Array.from(new Set([model, 'gemini-3.8-flash', 'gemini-3.8-flash-lite'].filter(Boolean)));
+    let fixed = 0, flagged = D.lint(script, dialect);
+    for (let pass = 0; pass < 2 && flagged.length; pass++) {
+      const payload = flagged.map((f) => ({ i: f.i, text: script.shots[f.i].text, headline: (script.shots[f.i].headline || []).map((h) => h.t), bad: f.bad }));
+      let arr = null, lastErr;
+      for (const m of models) {
+        try {
+          const json = await pool.run(m, (key) => post(m, { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: JSON.stringify(payload) }] }], generationConfig: { responseMimeType: 'application/json', temperature: 0.3, maxOutputTokens: 8192 } }, key, opt.signal), opt);
+          const parts = json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts;
+          arr = JSON.parse((parts ? parts.map((p) => p.text || '').join('') : '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim());
+          if (!Array.isArray(arr)) throw new Error('ردّ غير صالح');
+          break;
+        } catch (e) { if (e.name === 'AbortError') throw e; lastErr = e; arr = null; if (e.allZero || e.notFound || e instanceof SyntaxError || /ردّ غير/.test(e.message)) continue; throw e; }
+      }
+      if (!arr) throw lastErr || new Error('تعذّر توحيد اللهجة.');
+      const score = (txt, hl) => { const r = [txt].concat(hl).map((x) => D.check(x, dialect)); return r.reduce((n, o) => n + o.foreign.length + o.formal.length, 0); };
+      for (const it of arr) {
+        const sh = it && script.shots[it.i]; if (!sh || typeof it.text !== 'string') continue;
+        const text = str(it.text, 240).replace(/[*_#`]/g, ''); if (!text) continue;
+        const hl = sh.headline || [], newH = Array.isArray(it.headline) && it.headline.length === hl.length ? it.headline.map((t) => str(t, 34)) : hl.map((h) => h.t);
+        if (newH.some((t) => !t)) continue;
+        if (score(text, newH) >= score(sh.text, hl.map((h) => h.t))) continue; // لا يقبل إلا ما يقلّل الدخيل
+        sh.text = text; const nW = text.split(/\s+/).length;
+        hl.forEach((h, k) => { h.t = newH[k]; if (Number.isInteger(h.at) && h.at >= nW) h.at = Math.max(0, nW - 1); });
+        sh.tts = undefined; fixed++;
+      }
+      flagged = D.lint(script, dialect);
+    }
+    return { fixed, left: flagged };
   }
 
   /* ---------- الاستدعاءات ---------- */
@@ -214,7 +268,7 @@
         const json = await pool.run(model, (key) => post(model, {
           systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
           contents: [{ role: 'user', parts: [{ text: promptFor(params) }] }],
-          generationConfig: { responseMimeType: 'application/json', temperature: 1.1, maxOutputTokens: 8192 }
+          generationConfig: { responseMimeType: 'application/json', temperature: 0.9, maxOutputTokens: 8192 }
         }, key, opt.signal), opt);
         const part = json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts;
         const text = part && part.map((p) => p.text || '').join('');
@@ -261,31 +315,36 @@
     }
     return { contents: [{ role: 'user', parts: [{ text: (style ? style + ': ' : '') + text }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } } };
   }
-  let preferredShape = null;
-  async function tts(p, pool, opt) {
-    opt = opt || {};
-    const models = Array.from(new Set([p.model, 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts', 'gemini-2.5-flash-preview-tts'].filter(Boolean)));
-    let lastErr;
-    for (const model of models) {
-      const shapes = preferredShape ? [preferredShape, preferredShape === 'new' ? 'old' : 'new'] : (/gemini-3/.test(model) ? ['new', 'old'] : ['old', 'new']);
-      for (const shape of shapes) {
-        try {
-          const json = await pool.run(model, (key) => post(model, ttsBody(shape, p.text, p.voice, p.style), key, opt.signal), opt);
-          const parts = json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts;
-          const inl = parts && parts.map((x) => x.inlineData || x.inline_data).find(Boolean);
-          if (!inl || !inl.data) throw new Error('لم يُرجع النموذج صوتاً.');
-          preferredShape = shape;
-          return decodeAudio(b64ToBytes(inl.data), inl.mimeType || inl.mime_type);
-        } catch (e) {
-          if (e.name === 'AbortError') throw e; lastErr = e;
-          if (e.status === 400 && shape === shapes[0]) continue; // جرّب الصيغة الأخرى
-          if (e.allZero || e.notFound || e.status === 400) break;
-          throw e;
-        }
-      }
-      if (opt.onLog) opt.onLog('نموذج الصوت ' + model + ' غير متاح، أجرّب غيره…');
+  /* نموذج الصوت والصيغة يُقفلان طوال الفيديو: لا تبديل صامت بين لقطة وأخرى (سبب اختلاف الصوت) */
+  class TtsUnavailable extends Error { constructor(model, why) { super('نموذج الصوت «' + model + '» غير متاح: ' + why); this.name = 'TtsUnavailable'; this.model = model; } }
+  async function ttsCall(model, shape, p, pool, opt) {
+    let empty = 0;
+    for (;;) {
+      try {
+        const json = await pool.run(model, (key) => post(model, ttsBody(shape, p.text, p.voice, p.style), key, opt.signal), opt);
+        const parts = json.candidates && json.candidates[0] && json.candidates[0].content && json.candidates[0].content.parts;
+        const inl = parts && parts.map((x) => x.inlineData || x.inline_data).find(Boolean);
+        if (!inl || !inl.data) throw Object.assign(new Error('لم يُرجع النموذج صوتاً.'), { empty: true });
+        const au = decodeAudio(b64ToBytes(inl.data), inl.mimeType || inl.mime_type);
+        if (!au.pcm.length || au.pcm.every((v) => Math.abs(v) < 1e-4)) throw Object.assign(new Error('الصوت الناتج صامت.'), { empty: true });
+        return au;
+      } catch (e) { if (e.empty && empty++ < 2) continue; throw e; } // إعادة نفس النموذج والصيغة
     }
-    throw lastErr || new Error('تعذّر توليد الصوت.');
+  }
+  /* يحدّد الصيغة الصالحة للنموذج بأول لقطة ويُرجع {shape, audio} أو يرمي TtsUnavailable */
+  async function ttsLock(p, pool, opt) {
+    opt = opt || {}; const model = p.model;
+    const shapes = /gemini-3/.test(model) ? ['new', 'old'] : ['old', 'new']; let last;
+    for (const shape of shapes) {
+      try { return { shape, audio: await ttsCall(model, shape, p, pool, opt) }; }
+      catch (e) { if (e.name === 'AbortError') throw e; last = e; if (e.status === 400 || e.status === 404 || e.notFound || e.allZero || e.empty) continue; throw e; }
+    }
+    throw new TtsUnavailable(model, (last && last.message) || 'فشل');
+  }
+  async function tts(p, pool, opt) { // p.model وp.shape ثابتان
+    opt = opt || {};
+    try { return await ttsCall(p.model, p.shape || 'new', p, pool, opt); }
+    catch (e) { if (e.name === 'AbortError' || e instanceof QuotaError) throw e; if (e.status === 400 || e.status === 404 || e.notFound || e.allZero || e.empty) throw new TtsUnavailable(p.model, e.message); throw e; }
   }
 
   /* جلب النماذج المتاحة للمفتاح وتصنيفها: نماذج تحليل (gemini نصية فقط) ونماذج صوت (TTS فقط) */
@@ -331,5 +390,5 @@
     ]
   };
 
-  global.Gemini = { KeyPool, QuotaError, DIALECTS, KINDS, SEEDS, VOICES: ['Kore', 'Puck', 'Charon', 'Zephyr', 'Fenrir', 'Leda', 'Orus', 'Aoede', 'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar', 'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi', 'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat'], normalize, generateScript, research, diacritize, tts, testKey, listModels, classifyModels, decodeAudio, DEMO };
+  global.Gemini = { KeyPool, QuotaError, DIALECTS, KINDS, SEEDS, VOICES: ['Kore', 'Puck', 'Charon', 'Zephyr', 'Fenrir', 'Leda', 'Orus', 'Aoede', 'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel', 'Algieba', 'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia', 'Achernar', 'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird', 'Zubenelgenubi', 'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat'], normalize, generateScript, research, diacritize, unifyDialect, tts, ttsLock, TtsUnavailable, testKey, listModels, classifyModels, decodeAudio, DEMO };
 })(typeof window !== 'undefined' ? window : globalThis);

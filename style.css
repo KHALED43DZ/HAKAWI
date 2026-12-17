@@ -99,3 +99,5 @@ dialog::backdrop{background:rgba(0,0,0,.7)}
 
 .credits{margin-top:10px}.credits summary{cursor:pointer;color:var(--muted);font-size:13px}.credits pre{white-space:pre-wrap;font:12px/1.7 var(--font);color:#cdd2ff;margin:6px 0;max-height:180px;overflow:auto}
 .tests{list-style:none;padding:0;margin:8px 0;font-size:13px;display:grid;gap:4px}
+
+.warn{margin:.3rem 0 .5rem;padding:.4rem .6rem;border-radius:8px;background:rgba(246,194,28,.14);color:#f6c21c;font-size:.85rem}
